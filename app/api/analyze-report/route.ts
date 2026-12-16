@@ -98,9 +98,18 @@ export async function POST(request: Request) {
     const effectiveMime =
       normalizedMime === "image/jpg" ? "image/jpeg" : normalizedMime;
 
+    const apiKey = (process.env.GEMINI_API_KEY || "").trim();
+    if (!apiKey) {
+      return NextResponse.json(
+        { error: "GEMINI_API_KEY is not configured on the server." },
+        { status: 500 }
+      );
+    }
+
     const extractedReport = await analyzeLabReportWithGemini({
       fileBase64: cleanBase64,
       mimeType: effectiveMime,
+      apiKey,
     });
 
     const session = await getServerSession();

@@ -240,15 +240,76 @@ interface EndpointResult {
   } | null;
 }
 
-async function callGeminiEndpoint(params: {
+interface EndpointTarget {
   model: string;
-  apiKey: string;
+  endpoint: string;
+  headers: Record<string, string>;
+  provider: "vertex" | "aistudio";
+}
+
+const AISTUDIO_FALLBACK_MODELS = [
+  PRIMARY_GEMINI_MODEL,
+  "gemini-3.1-flash-lite",
+];
+
+function buildEndpointTargets(apiKey: string): EndpointTarget[] {
+  const cleanKey = apiKey.trim();
+  const targets: EndpointTarget[] = [];
+
+  if (cleanKey.startsWith("AQ.")) {
+    // Primary for Vertex AI Express keys
+    targets.push({
+      model: "gemini-2.5-flash",
+      endpoint: `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
+        cleanKey
+      )}`,
+      headers: {
+        "Content-Type": "application/json",
+      },
+      provider: "vertex",
+    });
+
+    // Fallback for AQ. keys bound to Google AI Studio / generativelanguage.googleapis.com
+    for (const model of AISTUDIO_FALLBACK_MODELS) {
+      targets.push({
+        model,
+        endpoint: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          model
+        )}:generateContent`,
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": cleanKey,
+        },
+        provider: "aistudio",
+      });
+    }
+  } else {
+    // Standard Google AI Studio (AIzaSy...) keys
+    for (const model of [FALLBACK_GEMINI_MODEL, ...AISTUDIO_FALLBACK_MODELS.filter((m) => m !== FALLBACK_GEMINI_MODEL)]) {
+      targets.push({
+        model,
+        endpoint: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          model
+        )}:generateContent`,
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": cleanKey,
+        },
+        provider: "aistudio",
+      });
+    }
+  }
+
+  return targets;
+}
+
+async function callGeminiEndpoint(params: {
+  target: EndpointTarget;
+  systemText: string;
   parts: Array<Record<string, unknown>>;
 }): Promise<EndpointResult> {
-  const { model, apiKey, parts } = params;
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model
-  )}:generateContent`;
+  const { target, systemText, parts } = params;
+  const { model, endpoint, headers, provider } = target;
 
   const timeoutMs = getModelTimeoutMs(model);
   const controller = new AbortController();
@@ -257,7 +318,7 @@ async function callGeminiEndpoint(params: {
   const generationConfig: Record<string, unknown> = {
     responseMimeType: "application/json",
     temperature: 0.2,
-    ...(model === FALLBACK_GEMINI_MODEL
+    ...(provider === "aistudio" && model === FALLBACK_GEMINI_MODEL
       ? { thinkingConfig: { thinkingBudget: 0 } }
       : {}),
   };
@@ -267,11 +328,11 @@ async function callGeminiEndpoint(params: {
     apiResponse = await fetch(endpoint, {
       method: "POST",
       signal: controller.signal,
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey,
-      },
+      headers,
       body: JSON.stringify({
+        systemInstruction: {
+          parts: [{ text: systemText }],
+        },
         contents: [
           {
             role: "user",
@@ -375,6 +436,7 @@ function formatGeminiHttpError(
 export async function analyzeLabReportWithGemini(params: {
   fileBase64: string;
   mimeType: string;
+  apiKey?: string;
 }): Promise<LabReportData> {
   const cleanBase64 = stripDataUrlPrefix(params.fileBase64);
   if (!cleanBase64 || cleanBase64.length < 50) {
@@ -385,7 +447,8 @@ export async function analyzeLabReportWithGemini(params: {
     );
   }
 
-  const apiKeys = resolveApiKeys();
+  const trimmedParamKey = (params.apiKey || "").trim();
+  const apiKeys = trimmedParamKey ? [trimmedParamKey] : resolveApiKeys();
   if (apiKeys.length === 0) {
     throw new GeminiAnalysisError(
       "GEMINI_API_KEY is not configured on the server.",
@@ -395,6 +458,8 @@ export async function analyzeLabReportWithGemini(params: {
   }
 
   const todayIso = getTodayIso();
+  const systemText =
+    "You are LabLens AI, a clear, empathetic clinical laboratory report explainer for Pakistani patients and families. Return ONLY strict valid JSON matching the requested schema without markdown fences.";
   const prompt = `You are LabLens AI, a clear, empathetic clinical laboratory report explainer for Pakistani patients and families.
 Today's date is ${todayIso}.
 
@@ -480,21 +545,19 @@ Return ONLY valid raw JSON matching this schema:
     },
   ];
 
-  const attempts: Array<{ apiKey: string; model: string }> = [];
-  for (const model of ALLOWED_GEMINI_MODELS) {
-    for (const apiKey of apiKeys) {
-      attempts.push({ apiKey, model });
-    }
+  const targets: EndpointTarget[] = [];
+  for (const apiKey of apiKeys) {
+    targets.push(...buildEndpointTargets(apiKey));
   }
 
   let lastResult: EndpointResult | null = null;
-  let lastModel: string = PRIMARY_GEMINI_MODEL;
+  let lastModel: string = FALLBACK_GEMINI_MODEL;
 
-  for (let idx = 0; idx < attempts.length; idx += 1) {
-    const { apiKey, model } = attempts[idx];
-    lastModel = model;
+  for (let idx = 0; idx < targets.length; idx += 1) {
+    const target = targets[idx];
+    lastModel = target.model;
 
-    const result = await callGeminiEndpoint({ model, apiKey, parts });
+    const result = await callGeminiEndpoint({ target, systemText, parts });
     lastResult = result;
 
     if (result.apiResponse.ok) {
@@ -503,16 +566,18 @@ Return ONLY valid raw JSON matching this schema:
 
     const status = result.apiResponse.status;
     const canRetry =
-      RETRYABLE_STATUSES.has(status) ||
-      ((status === 401 || status === 403) && idx < attempts.length - 1);
+      (RETRYABLE_STATUSES.has(status) || status === 401 || status === 403) &&
+      idx < targets.length - 1;
 
     if (!canRetry) {
-      throw formatGeminiHttpError(status, result.responseData, model);
+      throw formatGeminiHttpError(status, result.responseData, target.model);
     }
 
-    if (idx < attempts.length - 1) {
+    if (idx < targets.length - 1) {
       console.warn(
-        `Gemini failover ${model} (HTTP ${status}) -> ${attempts[idx + 1].model}`
+        `Gemini failover ${target.provider}/${target.model} (HTTP ${status}) -> ${
+          targets[idx + 1].provider
+        }/${targets[idx + 1].model}`
       );
     }
   }
