@@ -30,11 +30,365 @@ import ReportResultView from "@/components/ReportResultView";
 import { prepareLabReportUpload } from "@/lib/imageCompression";
 import { SAMPLE_REPORTS } from "@/lib/sampleReports";
 import type {
+  BiomarkerItem,
+  DesiDietPlan,
+  DoctorQuestionItem,
   FamilyProfile,
   LabLanguage,
   LabReportData,
+  TrilingualList,
+  TrilingualText,
   VaultUser,
 } from "@/types/report";
+
+const GUEST_PROFILES: FamilyProfile[] = [
+  { _id: "guest-self", name: "Self", relation: "Self" },
+  { _id: "guest-ami", name: "Ami", relation: "Mother" },
+  { _id: "guest-abu", name: "Abu", relation: "Father" },
+];
+
+function asStr(val: unknown, fallback = ""): string {
+  return typeof val === "string" && val.trim() ? val.trim() : fallback;
+}
+
+function asStrArr(val: unknown): string[] {
+  if (!Array.isArray(val)) return [];
+  return val.map((x) => (typeof x === "string" ? x.trim() : "")).filter(Boolean);
+}
+
+function buildBiomarkerAwareDietPlan(biomarkers: BiomarkerItem[]): DesiDietPlan {
+  const abnormalNames = biomarkers
+    .filter((b) => b.status !== "Normal")
+    .map((b) => b.name.toLowerCase())
+    .join(" ");
+
+  if (
+    abnormalNames.includes("hemoglobin") ||
+    abnormalNames.includes("hb") ||
+    abnormalNames.includes("mcv") ||
+    abnormalNames.includes("iron")
+  ) {
+    return {
+      nashta: {
+        en: "1 boiled egg or kalay chanay (black chickpeas) with 1 whole-wheat chakki roti (drink chai 1 hr later).",
+        roman: "1 ubla anda ya kalay chanay, 1 chakki roti aur nashtay ke foran sath chai na piyen.",
+        urduScript: "ایک ابلا ہوا انڈا یا کالے چنے اور چکی آٹے کی ایک روٹی؛ ناشتے کے فوراً ساتھ چائے نہ پئیں۔",
+      },
+      lunch: {
+        en: "Palak/saag or masoor daal with grilled chicken, fresh lemon kachumar salad, and 1–2 rotis.",
+        roman: "Palak/saag ya masoor daal, grilled chicken, leemo wala taza salad aur 1–2 roti.",
+        urduScript: "پالک یا ساگ، مسور کی دال، گرلڈ چکن، لیموں والا تازہ سلاد اور ایک سے دو روٹی۔",
+      },
+      snack: {
+        en: "Handful of roasted bhuna chana, 2–3 dates (khajoor), and 5–6 soaked almonds.",
+        roman: "Mutthi bhar bhuna chana, 2–3 khajoor aur 5–6 bheege badam.",
+        urduScript: "مٹھی بھر بھنا چنا، دو سے تین کھجور اور پانچ سے چھ بھیگے بادام۔",
+      },
+      dinner: {
+        en: "Light moong daal khichdi or green vegetables with whole-wheat roti.",
+        roman: "Halki moong daal khichdi ya hari sabzi aur chakki aatay ki roti.",
+        urduScript: "ہلکی مونگ دال کھچڑی یا ہری سبزی اور چکی آٹے کی روٹی۔",
+      },
+      include: {
+        en: [
+          "Palak, methi, chukandar with lemon juice for better iron absorption",
+          "Kalay chanay, masoor daal, eggs, and dates (khajoor)",
+        ],
+        roman: [
+          "Palak, methi, chukandar par leemo nichor kar khayein",
+          "Kalay chanay, masoor daal, anday aur 2–3 khajoor",
+        ],
+        urduScript: [
+          "پالک، میتھی اور چقندر پر لیموں نچوڑ کر کھائیں",
+          "کالے چنے، مسور دال، انڈے اور دو سے تین کھجور",
+        ],
+      },
+      avoid: {
+        en: [
+          "Tea/chai within 1 hour of iron-rich meals",
+          "Cold drinks, bakery biscuits, and skipping breakfast",
+        ],
+        roman: [
+          "Khane ke 1 ghantay ke andar chai ya green tea peena",
+          "Cold drinks, bakery biscuits aur nashta chhorna",
+        ],
+        urduScript: [
+          "کھانے کے ایک گھنٹے کے اندر چائے یا سبز چائے پینا",
+          "کولڈ ڈرنکس، بیکری بسکٹ اور ناشتہ چھوڑنا",
+        ],
+      },
+    };
+  }
+
+  if (
+    abnormalNames.includes("cholesterol") ||
+    abnormalNames.includes("ldl") ||
+    abnormalNames.includes("triglyceride") ||
+    abnormalNames.includes("hba1c") ||
+    abnormalNames.includes("sugar") ||
+    abnormalNames.includes("glucose")
+  ) {
+    return {
+      nashta: {
+        en: "Jau ka dalya (barley/oats) or egg-white omelette with 1 dry chakki roti and sugar-free tea.",
+        roman: "Jau ka dalya ya anday ki safedi, 1 sookhi chakki roti aur baghair cheeni chai.",
+        urduScript: "جو کا دلیہ یا انڈے کی سفیدی، ایک خشک چکی کی روٹی اور بغیر چینی کی چائے۔",
+      },
+      lunch: {
+        en: "Bowl of fresh kachumar salad first, then low-oil daal or grilled fish/chicken and 1–2 rotis.",
+        roman: "Pehle 1 pyala salad, phir kam oil wali daal ya grilled machli/chicken aur 1–2 roti.",
+        urduScript: "پہلے ایک پیالہ تازہ سلاد، پھر کم تیل والی دال یا گرلڈ مچھلی و چکن اور ایک سے دو روٹی۔",
+      },
+      snack: {
+        en: "4–5 almonds/walnuts, cucumber slices, and unsweetened green tea.",
+        roman: "4–5 badam ya akhrot, kheera aur baghair cheeni sabz chai.",
+        urduScript: "چار سے پانچ بادام یا اخروٹ، کھیرا اور بغیر چینی سبز چائے۔",
+      },
+      dinner: {
+        en: "Early light sabzi (lauki/tori) or moong daal with 1 roti before 8:30 PM, plus a 15-min walk.",
+        roman: "Raat 8:30 se pehle lauki/tori sabzi ya moong daal aur 1 roti, phir 15 minute walk.",
+        urduScript: "رات ساڑھے آٹھ بجے سے پہلے لوکی یا توری کی سبزی، مونگ دال اور ایک روٹی، بعد میں چہل قدمی۔",
+      },
+      include: {
+        en: [
+          "Oats (jau), chakki atta, bitter gourd (karela), lauki, and high-fiber salads",
+          "30-minute brisk daily walk and 8+ glasses of plain water",
+        ],
+        roman: [
+          "Jau ka dalya, chakki aata, karela, lauki aur fiber wala salad",
+          "Rozana 30 minute tez walk aur 8 glass saada pani",
+        ],
+        urduScript: [
+          "جو کا دلیہ، چکی آٹا، کریلا، لوکی اور فائبر سے بھرپور سلاد",
+          "روزانہ تیس منٹ تیز چہل قدمی اور سادہ پانی کا استعمال",
+        ],
+      },
+      avoid: {
+        en: [
+          "Sugary doodh patti chai, mithai, cold drinks, and white rice/maida naan",
+          "Fried samosas, pakoras, butter parathas, and banaspati ghee",
+        ],
+        roman: [
+          "Meethi doodh patti chai, mithai, cold drinks aur maida naan",
+          "Samose, pakoray, paratha aur banaspati ghee",
+        ],
+        urduScript: [
+          "میٹھی دودھ پتی چائے، مٹھائی، کولڈ ڈرنکس اور میدے کے نان",
+          "سموسے، پکوڑے، پراٹھا اور بناسپتی گھی",
+        ],
+      },
+    };
+  }
+
+  return {
+    nashta: {
+      en: "Boiled egg or kalay chanay with 1 whole-wheat chakki roti and low-sugar tea/milk.",
+      roman: "Ubla anda ya kalay chanay, 1 chakki roti aur kam cheeni wali chai ya doodh.",
+      urduScript: "ابلا ہوا انڈا یا کالے چنے، چکی آٹے کی ایک روٹی اور کم چینی والی چائے یا دودھ۔",
+    },
+    lunch: {
+      en: "Seasonal sabzi (palak/lauki) or daal with grilled chicken/fish, salad, and 1–2 rotis.",
+      roman: "Palak/lauki sabzi ya daal, grilled chicken/machli, taza salad aur 1–2 roti.",
+      urduScript: "پالک یا لوکی کی سبزی یا دال، گرلڈ چکن یا مچھلی، تازہ سلاد اور ایک سے دو روٹی۔",
+    },
+    snack: {
+      en: "Bhuna chana, 2 dates (khajoor), or almonds with low-sugar chai.",
+      roman: "Bhuna chana, 2 khajoor ya chand badam aur kam cheeni chai.",
+      urduScript: "بھنا چنا، دو کھجور یا چند بادام اور کم چینی والی چائے۔",
+    },
+    dinner: {
+      en: "Light moong/masoor daal or mixed vegetables with whole-wheat roti made with minimal oil.",
+      roman: "Halki moong/masoor daal ya sabzi aur kam oil wali roti.",
+      urduScript: "ہلکی مونگ یا مسور دال یا سبزی اور کم تیل میں بنی روٹی۔",
+    },
+    include: {
+      en: [
+        "Fresh Pakistani greens, lentils (daal), whole-wheat roti, and seasonal salads",
+        "Adequate hydration, morning sunlight (15 mins), and light daily walking",
+      ],
+      roman: [
+        "Taza sabziyan, daalein, chakki aatay ki roti aur kachumar salad",
+        "Saada pani, subah ki halki dhoop (15 minute) aur rozana walk",
+      ],
+      urduScript: [
+        "تازہ سبزیاں، دالیں، چکی آٹے کی روٹی اور تازہ سلاد",
+        "سادہ پانی، صبح کی دھوپ (15 منٹ) اور روزانہ چہل قدمی",
+      ],
+    },
+    avoid: {
+      en: [
+        "Sugary doodh patti chai, cold drinks, and deep-fried samosas/pakoras",
+        "Bakery biscuits, refined flour, and late heavy dinners",
+      ],
+      roman: [
+        "Meethi chai, cold drinks aur samose/pakoray",
+        "Bakery biscuits, maida aur raat der se bhari khana",
+      ],
+      urduScript: [
+        "میٹھی چائے، کولڈ ڈرنکس اور تلے ہوئے سموسے/پکوڑے",
+        "بیکری بسکٹ، میدہ اور رات دیر سے بھاری کھانا",
+      ],
+    },
+  };
+}
+
+/**
+ * Normalizes any raw report (from Gemini API, MongoDB history, or Sample Reports)
+ * so all 4 UI modules & all 3 languages always receive complete structured data.
+ */
+export function normalizeReportData(rawReport: unknown): LabReportData {
+  const r = (rawReport && typeof rawReport === "object" ? rawReport : {}) as Record<
+    string,
+    unknown
+  >;
+
+  const rawBiomarkers = Array.isArray(r.biomarkers) ? r.biomarkers : [];
+  const biomarkers: BiomarkerItem[] = rawBiomarkers.map((item) => {
+    const b = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+    const name = asStr(b.name, "Biomarker");
+    const en = asStr(b.explanationEn || b.english, `Measured ${name} laboratory value.`);
+    const roman = asStr(b.explanationUr || b.romanUrdu, `${name} ka lab nateeja.`);
+    const urduScript = asStr(
+      b.explanationUrduScript || b.urdu,
+      `${name} کے لیب ٹیسٹ کا نتیجہ۔`
+    );
+    const statusRaw = asStr(b.status, "Normal");
+    const validStatuses = ["Normal", "Borderline", "Low", "High", "Critical"];
+    const status = (
+      validStatuses.includes(statusRaw) ? statusRaw : "Normal"
+    ) as BiomarkerItem["status"];
+
+    return {
+      name,
+      value: typeof b.value === "number" ? b.value : Number(b.value) || 0,
+      unit: asStr(b.unit, ""),
+      referenceRange: asStr(b.referenceRange, "See lab reference"),
+      status,
+      explanationEn: en,
+      explanationUr: roman,
+      explanationUrduScript: urduScript,
+    };
+  });
+
+  const fallbackDiet = buildBiomarkerAwareDietPlan(biomarkers);
+  const rawDiet = (
+    r.desiDietPlan && typeof r.desiDietPlan === "object"
+      ? r.desiDietPlan
+      : r.mealPlan && typeof r.mealPlan === "object"
+      ? r.mealPlan
+      : {}
+  ) as Record<string, unknown>;
+
+  const normMeal = (rawMeal: unknown, fb: TrilingualText): TrilingualText => {
+    const m = (rawMeal && typeof rawMeal === "object" ? rawMeal : {}) as Record<
+      string,
+      unknown
+    >;
+    return {
+      en: asStr(m.en || m.english, fb.en),
+      roman: asStr(m.roman || m.romanUrdu, fb.roman),
+      urduScript: asStr(m.urduScript || m.urdu, fb.urduScript),
+    };
+  };
+
+  const normList = (rawList: unknown, fb: TrilingualList): TrilingualList => {
+    const l = (rawList && typeof rawList === "object" ? rawList : {}) as Record<
+      string,
+      unknown
+    >;
+    const en = asStrArr(l.en || l.english);
+    const roman = asStrArr(l.roman || l.romanUrdu);
+    const urduScript = asStrArr(l.urduScript || l.urdu);
+    return {
+      en: en.length > 0 ? en : fb.en,
+      roman: roman.length > 0 ? roman : fb.roman,
+      urduScript: urduScript.length > 0 ? urduScript : fb.urduScript,
+    };
+  };
+
+  const desiDietPlan: DesiDietPlan = {
+    nashta: normMeal(rawDiet.nashta, fallbackDiet.nashta),
+    lunch: normMeal(rawDiet.lunch || rawDiet.dopehar, fallbackDiet.lunch),
+    snack: normMeal(rawDiet.snack || rawDiet.sham, fallbackDiet.snack),
+    dinner: normMeal(rawDiet.dinner || rawDiet.raat, fallbackDiet.dinner),
+    include: normList(rawDiet.include || r.foodsToInclude, fallbackDiet.include),
+    avoid: normList(rawDiet.avoid || r.foodsToAvoid, fallbackDiet.avoid),
+  };
+
+  const qEn = asStrArr(r.questionsForDoctor);
+  const qRoman = asStrArr(r.questionsForDoctorRoman);
+  const qUrdu = asStrArr(r.questionsForDoctorUrduScript);
+  const rawStructured = Array.isArray(r.structuredQuestions)
+    ? r.structuredQuestions
+    : [];
+
+  let structuredQuestions: DoctorQuestionItem[] = rawStructured
+    .map((item, idx) => {
+      const q = (item && typeof item === "object" ? item : {}) as Record<
+        string,
+        unknown
+      >;
+      const en = asStr(q.en || q.english);
+      if (!en) return null;
+      return {
+        priority: q.priority === "High Priority" ? "High Priority" : "Routine",
+        en,
+        roman: asStr(q.roman || q.romanUrdu, qRoman[idx] || en),
+        urduScript: asStr(
+          q.urduScript || q.urdu,
+          qUrdu[idx] || "ڈاکٹر سے اس نتیجے کے بارے میں مشورہ کریں۔"
+        ),
+      } as DoctorQuestionItem;
+    })
+    .filter((x): x is DoctorQuestionItem => x !== null);
+
+  if (structuredQuestions.length === 0) {
+    const base = qEn.length > 0
+      ? qEn
+      : [
+          "Which out-of-range biomarkers need follow-up testing or treatment?",
+          "Could these lab findings explain my current symptoms?",
+          "Should I adjust my daily Pakistani diet alongside or before supplements?",
+          "When should I repeat this lab panel to track recovery?",
+        ];
+    structuredQuestions = base.map((en, idx) => ({
+      priority: idx < 2 ? "High Priority" : "Routine",
+      en,
+      roman: qRoman[idx] || en,
+      urduScript: qUrdu[idx] || "ڈاکٹر سے اس رپورٹ کے بارے میں تفصیل سے بات کریں۔",
+    }));
+  }
+
+  return {
+    _id: r._id ? String(r._id) : undefined,
+    userId: r.userId ? String(r.userId) : undefined,
+    profileId: r.profileId ? String(r.profileId) : undefined,
+    reportTitle: asStr(r.reportTitle, "Laboratory Test Report"),
+    reportDate: asStr(r.reportDate, new Date().toISOString().slice(0, 10)),
+    patientName: asStr(r.patientName, "Patient"),
+    overallSummaryEn: asStr(
+      r.overallSummaryEn || r.english,
+      "Your laboratory report biomarkers have been extracted for educational review."
+    ),
+    overallSummaryUr: asStr(
+      r.overallSummaryUr || r.romanUrdu,
+      "Aap ki lab report ke nateeje asaan alfaz mein nikal liye gaye hain."
+    ),
+    overallSummaryUrduScript: asStr(
+      r.overallSummaryUrduScript || r.urdu,
+      "آپ کی لیب رپورٹ کے نتائج آسان الفاظ میں بیان کر دیے گئے ہیں۔"
+    ),
+    biomarkers,
+    questionsForDoctor: structuredQuestions.map((q) => q.en),
+    questionsForDoctorRoman: structuredQuestions.map((q) => q.roman),
+    questionsForDoctorUrduScript: structuredQuestions.map((q) => q.urduScript),
+    structuredQuestions,
+    desiDietPlan,
+    wellnessTips: desiDietPlan.include,
+    isSample: Boolean(r.isSample),
+    createdAt: r.createdAt ? String(r.createdAt) : undefined,
+  };
+}
 
 export default function LabLensWorkspace() {
   const [activeTab, setActiveTab] = useState<"analyze" | "history">("analyze");
@@ -46,7 +400,7 @@ export default function LabLensWorkspace() {
   const [user, setUser] = useState<VaultUser | null>(null);
   const [vaultModalOpen, setVaultModalOpen] = useState(false);
   const [profiles, setProfiles] = useState<FamilyProfile[]>([]);
-  const [activeProfileId, setActiveProfileId] = useState<string>("");
+  const [activeProfileId, setActiveProfileId] = useState<string>("guest-self");
   const [historyFilterProfileId, setHistoryFilterProfileId] =
     useState<string>("all");
 
@@ -112,7 +466,7 @@ export default function LabLensWorkspace() {
         }
       } else {
         setProfiles([]);
-        setActiveProfileId("");
+        setActiveProfileId("guest-self");
       }
     } catch {
       // Keep UI usable even if offline or DB unavailable
@@ -162,9 +516,16 @@ export default function LabLensWorkspace() {
     };
   }, []);
 
+  const displayProfiles = useMemo(
+    () => (user ? profiles : GUEST_PROFILES),
+    [user, profiles]
+  );
   const activeProfile = useMemo(
-    () => profiles.find((p) => p._id === activeProfileId) || null,
-    [profiles, activeProfileId]
+    () =>
+      displayProfiles.find((p) => p._id === activeProfileId) ||
+      displayProfiles[0] ||
+      null,
+    [displayProfiles, activeProfileId]
   );
 
   async function handleVaultSuccess(
@@ -184,7 +545,7 @@ export default function LabLensWorkspace() {
     await fetch("/api/auth/logout", { method: "POST" }).catch(() => null);
     setUser(null);
     setProfiles([]);
-    setActiveProfileId("");
+    setActiveProfileId("guest-self");
     setSavedReports([]);
     setHistoryFilterProfileId("all");
   }
@@ -293,7 +654,7 @@ export default function LabLensWorkspace() {
         );
       }
 
-      setActiveReport(data.report);
+      setActiveReport(normalizeReportData(data.report));
       setSaveNote(
         data.saved
           ? `Saved under ${data.report.patientName || "Vault"}`
@@ -323,7 +684,14 @@ export default function LabLensWorkspace() {
     if (!sample) return;
     setError("");
     setSaveNote("Guest / Sample Demo Mode");
-    setActiveReport(sample.report);
+    setActiveReport(
+      normalizeReportData({
+        ...sample.report,
+        patientName: activeProfile?.name
+          ? `${activeProfile.name} (Sample)`
+          : sample.report.patientName,
+      })
+    );
     setActiveTab("analyze");
     setTimeout(() => {
       resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -397,24 +765,33 @@ export default function LabLensWorkspace() {
 
           {/* Right Controls: Family Selector + EN/Roman/اردو + Nav Tabs + PIN Vault */}
           <div className="flex flex-wrap items-center gap-2">
-            {/* Family Profile Quick Selector in Navbar (Logged-in) */}
-            {user && profiles.length > 0 && (
-              <div className="hidden items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 md:inline-flex">
-                <Users className="h-3.5 w-3.5 text-teal-700" />
-                <select
-                  aria-label="Active family profile"
-                  value={activeProfileId}
-                  onChange={(e) => setActiveProfileId(e.target.value)}
-                  className="bg-transparent text-xs font-semibold text-slate-800 focus:outline-none"
-                >
-                  {profiles.map((p) => (
-                    <option key={p._id} value={p._id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+            {/* Family Profile Quick Selector in Navbar (Always Visible: Self, Ami, Abu, + Add Profile) */}
+            <div className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1">
+              <Users className="h-3.5 w-3.5 text-teal-700" />
+              <select
+                aria-label="Active family profile"
+                value={activeProfile?._id || displayProfiles[0]?._id || ""}
+                onChange={(e) => {
+                  if (e.target.value === "__add_profile__") {
+                    if (user) {
+                      setShowAddProfile(true);
+                    } else {
+                      setVaultModalOpen(true);
+                    }
+                    return;
+                  }
+                  setActiveProfileId(e.target.value);
+                }}
+                className="bg-transparent text-xs font-semibold text-slate-800 focus:outline-none"
+              >
+                {displayProfiles.map((p) => (
+                  <option key={p._id} value={p._id}>
+                    {p.name}
+                  </option>
+                ))}
+                <option value="__add_profile__">+ Add Profile</option>
+              </select>
+            </div>
 
             {/* Global Language Segmented Toggle */}
             <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5">
@@ -821,6 +1198,7 @@ export default function LabLensWorkspace() {
               <div ref={resultsRef}>
                 <ReportResultView
                   report={activeReport}
+                  trendReports={trendReports}
                   saveStatusNote={saveNote}
                   lang={lang}
                   onLangChange={setLang}
@@ -954,7 +1332,7 @@ export default function LabLensWorkspace() {
                             <button
                               type="button"
                               onClick={() => {
-                                setActiveReport(item);
+                                setActiveReport(normalizeReportData(item));
                                 setSaveNote(`Vault: ${item.patientName}`);
                                 setActiveTab("analyze");
                               }}

@@ -186,7 +186,7 @@ export default function BiomarkerTrendsChart({
   }, [reports]);
 
   const [selectedMarker, setSelectedMarker] = useState<string>("Hemoglobin");
-  const [previewSampleTrend, setPreviewSampleTrend] = useState(false);
+  const [previewSampleTrend, setPreviewSampleTrend] = useState(true);
 
   const activeMarker = discoveredMarkers.includes(selectedMarker)
     ? selectedMarker

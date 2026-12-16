@@ -19,9 +19,11 @@ import {
   Square,
   Stethoscope,
   Sun,
+  TrendingUp,
   Utensils,
   Volume2,
 } from "lucide-react";
+import BiomarkerTrendsChart from "@/components/BiomarkerTrendsChart";
 import MedicalDisclaimerBanner from "@/components/MedicalDisclaimerBanner";
 import { downloadDoctorVisitPdf } from "@/lib/pdfExport";
 import {
@@ -38,12 +40,13 @@ import type {
 
 interface ReportResultViewProps {
   report: LabReportData;
+  trendReports?: LabReportData[];
   saveStatusNote?: string;
   lang?: LabLanguage;
   onLangChange?: (nextLang: LabLanguage) => void;
 }
 
-type SectionView = "all" | "biomarkers" | "questions" | "diet";
+type SectionView = "all" | "biomarkers" | "diet" | "questions" | "trends";
 type PlaybackSpeed = 0.85 | 1 | 1.2;
 
 const STATUS_BADGE_STYLES: Record<BiomarkerStatus, string> = {
@@ -92,6 +95,7 @@ function pickSmartVoice(
 
 export default function ReportResultView({
   report,
+  trendReports,
   saveStatusNote,
   lang: controlledLang,
   onLangChange,
@@ -275,15 +279,20 @@ export default function ReportResultView({
     const rate = rateOverride ?? playbackSpeed;
 
     const summary = getSummaryText();
-    const markerSpeech = abnormalMarkers
-      .map((b) => `${b.name}: ${b.value} ${b.unit}. ${getMarkerExplanation(b)}`)
-      .join(" ");
+    const dietSpeech = [
+      getTrilingualText(activeDietPlan.nashta),
+      getTrilingualText(activeDietPlan.lunch),
+      getTrilingualText(activeDietPlan.snack),
+      getTrilingualText(activeDietPlan.dinner),
+    ]
+      .filter(Boolean)
+      .join(". ");
     const questionSpeech = normalizedQuestions
-      .slice(0, 3)
+      .slice(0, 4)
       .map((q) => getQuestionText(q))
-      .join(" ");
+      .join(". ");
 
-    const fullText = [report.reportTitle, summary, markerSpeech, questionSpeech]
+    const fullText = [report.reportTitle, summary, dietSpeech, questionSpeech]
       .filter(Boolean)
       .join(". ");
 
@@ -523,16 +532,15 @@ export default function ReportResultView({
               </button>
             )}
 
-            {speechState !== "idle" && (
-              <button
-                type="button"
-                onClick={handleStopSpeech}
-                className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100"
-              >
-                <Square className="h-3 w-3 fill-current" />
-                Stop
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={handleStopSpeech}
+              disabled={speechState === "idle"}
+              className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Square className="h-3 w-3 fill-current" />
+              Stop
+            </button>
           </div>
         </div>
 
@@ -570,28 +578,52 @@ export default function ReportResultView({
           </div>
         </div>
 
-        {/* Section Tabs + Biomarker Filter */}
+        {/* High-Contrast 4-Module Tab Bar + Biomarker Filter */}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
-          <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100 p-1">
+          <div className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-slate-200 bg-slate-100 p-1">
             {(
               [
-                ["all", "All Sections"],
-                ["biomarkers", `Biomarkers (${report.biomarkers.length})`],
-                ["questions", `Doctor Sawal (${normalizedQuestions.length})`],
-                ["diet", "Desi Diet Plan"],
-              ] as Array<[SectionView, string]>
-            ).map(([key, label]) => (
+                { key: "all", label: "All 4 Modules", badge: null },
+                {
+                  key: "biomarkers",
+                  label: "Report Analysis",
+                  badge: report.biomarkers.length,
+                },
+                { key: "diet", label: "Desi Diet Plan", badge: 4 },
+                {
+                  key: "questions",
+                  label: "Doctor Questions",
+                  badge: normalizedQuestions.length,
+                },
+                {
+                  key: "trends",
+                  label: "Trend Charts",
+                  badge: trendReports?.length || 1,
+                },
+              ] as Array<{ key: SectionView; label: string; badge: number | null }>
+            ).map(({ key, label, badge }) => (
               <button
                 key={key}
                 type="button"
                 onClick={() => setSection(key)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition ${
                   section === key
-                    ? "bg-white text-teal-800 shadow-xs"
-                    : "text-slate-600 hover:text-slate-900"
+                    ? "bg-teal-700 text-white shadow-sm"
+                    : "text-slate-700 hover:bg-white hover:text-teal-800"
                 }`}
               >
-                {label}
+                <span>{label}</span>
+                {badge !== null && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold ${
+                      section === key
+                        ? "bg-white/20 text-white"
+                        : "bg-teal-100 text-teal-800"
+                    }`}
+                  >
+                    {badge}
+                  </span>
+                )}
               </button>
             ))}
           </div>
@@ -956,6 +988,21 @@ export default function ReportResultView({
               </ul>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Module 4: Biomarker Trend Analytics */}
+      {(section === "all" || section === "trends") && (
+        <div className="space-y-2">
+          <div className="flex items-center gap-2 px-1">
+            <TrendingUp className="h-4 w-4 text-teal-700" />
+            <h3 className="text-sm font-bold uppercase tracking-wider text-teal-800">
+              Biomarker Trend Charts
+            </h3>
+          </div>
+          <BiomarkerTrendsChart
+            reports={trendReports && trendReports.length > 0 ? trendReports : [report]}
+          />
         </div>
       )}
     </section>
