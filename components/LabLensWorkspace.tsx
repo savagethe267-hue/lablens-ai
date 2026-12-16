@@ -8,6 +8,7 @@ import {
   FileText,
   FlaskConical,
   History,
+  KeyRound,
   Loader2,
   Lock,
   LogOut,
@@ -40,6 +41,8 @@ import type {
   TrilingualText,
   VaultUser,
 } from "@/types/report";
+
+const USER_KEY_STORAGE = "lablens_user_gemini_key";
 
 const GUEST_PROFILES: FamilyProfile[] = [
   { _id: "guest-self", name: "Self", relation: "Self" },
@@ -422,9 +425,16 @@ export default function LabLensWorkspace() {
   const [error, setError] = useState("");
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
+  // Instant In-App Gemini API Key Override (persisted in localStorage)
+  const [userApiKey, setUserApiKey] = useState("");
+  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [showApiKeyEditor, setShowApiKeyEditor] = useState(false);
+  const [hasPendingRetryFile, setHasPendingRetryFile] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const resultsRef = useRef<HTMLDivElement | null>(null);
+  const lastUploadedFileRef = useRef<File | null>(null);
 
   const loadVaultData = useCallback(async () => {
     setLoadingHistory(true);
@@ -484,6 +494,16 @@ export default function LabLensWorkspace() {
     ])
       .then(async ([meData, reportsData]) => {
         if (!active) return;
+        try {
+          const savedOverride =
+            typeof window !== "undefined"
+              ? (window.localStorage.getItem(USER_KEY_STORAGE) || "").trim()
+              : "";
+          if (savedOverride) {
+            setUserApiKey(savedOverride);
+            setApiKeyInput(savedOverride);
+          }
+        } catch {}
         const currentUser = (meData as { user?: VaultUser | null }).user ?? null;
         const rData = reportsData as {
           reports?: LabReportData[];
@@ -614,8 +634,13 @@ export default function LabLensWorkspace() {
     }
   }
 
-  async function handleFileSelection(file: File | undefined | null) {
+  async function handleFileSelection(
+    file: File | undefined | null,
+    overrideKeyArg?: string
+  ) {
     if (!file) return;
+    lastUploadedFileRef.current = file;
+    setHasPendingRetryFile(true);
     setError("");
     setSaveNote("");
     setAnalyzing(true);
@@ -630,9 +655,17 @@ export default function LabLensWorkspace() {
           : `Compressed photo to ${kb} KB JPEG. Extracting trilingual insights...`
       );
 
+      const effectiveOverride = (overrideKeyArg ?? userApiKey).trim();
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (effectiveOverride) {
+        headers["x-user-gemini-key"] = effectiveOverride;
+      }
+
       const response = await fetch("/api/analyze-report", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           fileBase64: prepared.fileBase64,
           mimeType: prepared.mimeType,
@@ -655,6 +688,7 @@ export default function LabLensWorkspace() {
       }
 
       setActiveReport(normalizeReportData(data.report));
+      setHasPendingRetryFile(false);
       setSaveNote(
         data.saved
           ? `Saved under ${data.report.patientName || "Vault"}`
@@ -668,15 +702,42 @@ export default function LabLensWorkspace() {
         resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
       }, 100);
     } catch (err) {
-      setError(
+      const msg =
         err instanceof Error
           ? err.message
-          : "Unable to analyze this lab report. Please try a clearer image."
-      );
+          : "Unable to analyze this lab report. Please try a clearer image.";
+      setError(msg);
+      if (/api key|not valid|rejected|missing_api_key|permission_denied|401|403|502/i.test(msg)) {
+        setShowApiKeyEditor(true);
+      }
     } finally {
       setAnalyzing(false);
       setUploadInfo("");
     }
+  }
+
+  async function handleSaveAndRetryKey(e: React.FormEvent) {
+    e.preventDefault();
+    const cleaned = apiKeyInput.trim().replace(/^["']|["']$/g, "").trim();
+    if (!cleaned) return;
+    try {
+      window.localStorage.setItem(USER_KEY_STORAGE, cleaned);
+    } catch {}
+    setUserApiKey(cleaned);
+    setError("");
+    setShowApiKeyEditor(false);
+    if (lastUploadedFileRef.current) {
+      await handleFileSelection(lastUploadedFileRef.current, cleaned);
+    }
+  }
+
+  function handleClearOverrideKey() {
+    try {
+      window.localStorage.removeItem(USER_KEY_STORAGE);
+    } catch {}
+    setUserApiKey("");
+    setApiKeyInput("");
+    setShowApiKeyEditor(false);
   }
 
   function handleLoadSample(sampleIndex: number) {
@@ -848,6 +909,22 @@ export default function LabLensWorkspace() {
               </button>
             </nav>
 
+            <button
+              type="button"
+              onClick={() => setShowApiKeyEditor((v) => !v)}
+              title="Set custom Gemini API Key override"
+              className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
+                userApiKey
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                  : "border-slate-200 bg-slate-50 text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">
+                {userApiKey ? "Key Set" : "API Key"}
+              </span>
+            </button>
+
             {user ? (
               <div className="flex items-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50/80 px-2.5 py-1">
                 <UserCheck className="h-3.5 w-3.5 text-teal-700" />
@@ -998,13 +1075,63 @@ export default function LabLensWorkspace() {
           </section>
         )}
 
-        {error && (
+        {(error || showApiKeyEditor) && (
           <div
             role="alert"
-            className="flex items-start gap-2.5 rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-sm text-rose-800 shadow-xs"
+            className={`space-y-3 rounded-2xl border px-4 py-3.5 text-sm shadow-xs ${
+              error
+                ? "border-rose-300 bg-rose-50 text-rose-900"
+                : "border-teal-200 bg-white text-slate-800"
+            }`}
           >
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{error}</span>
+            {error && (
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" />
+                <span className="font-medium">{error}</span>
+              </div>
+            )}
+
+            {(showApiKeyEditor ||
+              /api key|not valid|rejected|missing_api_key|permission_denied|401|403|502/i.test(
+                error
+              )) && (
+              <form
+                onSubmit={(e) => void handleSaveAndRetryKey(e)}
+                className="flex flex-col gap-2.5 rounded-xl border border-amber-200 bg-white p-3 sm:flex-row sm:items-center"
+              >
+                <div className="flex-1">
+                  <label className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                    <KeyRound className="h-3.5 w-3.5 text-teal-700" />
+                    Paste working <code className="rounded bg-slate-100 px-1">AIzaSy...</code> Gemini API key to analyze immediately
+                  </label>
+                  <input
+                    type="password"
+                    value={apiKeyInput}
+                    onChange={(e) => setApiKeyInput(e.target.value)}
+                    placeholder="AIzaSy... or AQ...."
+                    className="mt-1.5 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
+                  />
+                </div>
+                <div className="flex items-center gap-2 sm:self-end">
+                  <button
+                    type="submit"
+                    disabled={!apiKeyInput.trim() || analyzing}
+                    className="rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+                  >
+                    {hasPendingRetryFile ? "Save & Retry" : "Save Key"}
+                  </button>
+                  {userApiKey && (
+                    <button
+                      type="button"
+                      onClick={handleClearOverrideKey}
+                      className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </form>
+            )}
           </div>
         )}
 

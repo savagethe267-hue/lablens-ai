@@ -98,10 +98,19 @@ export async function POST(request: Request) {
     const effectiveMime =
       normalizedMime === "image/jpg" ? "image/jpeg" : normalizedMime;
 
-    const apiKey = (process.env.GEMINI_API_KEY || "").trim();
+    const headerKey = (request.headers.get("x-user-gemini-key") || "")
+      .trim()
+      .replace(/^["']|["']$/g, "")
+      .trim();
+    const envKey = (process.env.GEMINI_API_KEY || "")
+      .trim()
+      .replace(/^["']|["']$/g, "")
+      .trim();
+    const apiKey = headerKey || envKey;
+
     if (!apiKey) {
       return NextResponse.json(
-        { error: "GEMINI_API_KEY is not configured on the server." },
+        { error: "Gemini API key is not configured on the server. Paste an AIzaSy... key below to analyze immediately." },
         { status: 500 }
       );
     }

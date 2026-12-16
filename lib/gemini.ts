@@ -66,7 +66,7 @@ function resolveApiKeys(): string[] {
 
   const keys = raw
     .split(/[,\s]+/)
-    .map((k) => k.trim())
+    .map((k) => k.trim().replace(/^["']|["']$/g, "").trim())
     .filter(Boolean);
 
   return [...new Set(keys)];
