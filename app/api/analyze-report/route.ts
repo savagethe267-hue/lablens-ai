@@ -1,11 +1,14 @@
+import mongoose from "mongoose";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { getServerSession } from "@/lib/auth";
 import { connectDB, isMongoConfigured } from "@/lib/db";
 import {
   analyzeLabReportWithGemini,
   GeminiAnalysisError,
   stripDataUrlPrefix,
 } from "@/lib/gemini";
+import Profile from "@/models/Profile";
 import Report from "@/models/Report";
 
 export const maxDuration = 60;
@@ -18,13 +21,14 @@ const ALLOWED_MIME_TYPES = new Set([
   "application/pdf",
 ]);
 
-// ~3.5MB binary file in Base64 is ~4.7MB characters; cap raw request below Vercel limit
 const MAX_REQUEST_BYTES = 5_200_000;
 const MAX_PDF_BYTES = 3.5 * 1024 * 1024;
 
 const analyzeRequestSchema = z.object({
   fileBase64: z.string().min(50, "Please upload a valid lab report file."),
   mimeType: z.string().min(3, "Missing file MIME type."),
+  profileId: z.string().optional(),
+  patientName: z.string().optional(),
 });
 
 function estimateBase64Bytes(cleanBase64: string): number {
@@ -99,6 +103,24 @@ export async function POST(request: Request) {
       mimeType: effectiveMime,
     });
 
+    const session = await getServerSession();
+    if (!session) {
+      const guestReport = {
+        ...extractedReport,
+        patientName:
+          parsed.data.patientName?.trim() || extractedReport.patientName,
+      };
+      return NextResponse.json(
+        {
+          report: guestReport,
+          saved: false,
+          warning:
+            "Guest preview: Sign in with your PIN Vault to save reports and track family biomarker trends.",
+        },
+        { status: 200 }
+      );
+    }
+
     if (!isMongoConfigured()) {
       return NextResponse.json(
         {
@@ -113,7 +135,32 @@ export async function POST(request: Request) {
 
     try {
       await connectDB();
-      const savedDoc = await Report.create(extractedReport);
+
+      let resolvedProfileId: string | undefined;
+      let resolvedPatientName =
+        parsed.data.patientName?.trim() || extractedReport.patientName;
+
+      if (
+        parsed.data.profileId &&
+        mongoose.Types.ObjectId.isValid(parsed.data.profileId)
+      ) {
+        const ownedProfile = await Profile.findOne({
+          _id: parsed.data.profileId,
+          userId: session.userId,
+        }).lean();
+        if (ownedProfile) {
+          resolvedProfileId = String(ownedProfile._id);
+          resolvedPatientName = ownedProfile.name;
+        }
+      }
+
+      const savedDoc = await Report.create({
+        ...extractedReport,
+        userId: session.userId,
+        ...(resolvedProfileId ? { profileId: resolvedProfileId } : {}),
+        patientName: resolvedPatientName,
+      });
+
       return NextResponse.json(
         {
           report: savedDoc.toObject(),

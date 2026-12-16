@@ -21,7 +21,7 @@ export const ALLOWED_GEMINI_MODELS = [
 ] as const;
 
 const MODEL_TIMEOUT_MS: Record<string, number> = {
-  "gemini-3.5-flash-lite": 20000,
+  "gemini-3.5-flash-lite": 25000,
   "gemini-2.5-flash": 35000,
 };
 
@@ -32,7 +32,7 @@ function getTodayIso(): string {
 }
 
 function getModelTimeoutMs(model: string): number {
-  return MODEL_TIMEOUT_MS[model] ?? 20000;
+  return MODEL_TIMEOUT_MS[model] ?? 25000;
 }
 
 export function stripMarkdownFences(rawText: string): string {
@@ -68,6 +68,9 @@ function resolveApiKeys(): string[] {
 
 function normalizeStatus(rawStatus: unknown): BiomarkerStatus {
   const value = String(rawStatus || "").trim().toLowerCase();
+  if (value === "borderline" || value === "mild" || value === "marginal") {
+    return "Borderline";
+  }
   if (value === "low" || value === "below" || value === "l") return "Low";
   if (value === "high" || value === "elevated" || value === "h") return "High";
   if (value === "critical" || value === "panic" || value === "urgent") {
@@ -96,6 +99,17 @@ const nullSafeString = (fallback = "") =>
       return cleaned || fallback;
     });
 
+const nullSafeStringArray = () =>
+  z
+    .array(z.union([z.string(), z.null(), z.undefined()]))
+    .nullable()
+    .optional()
+    .transform((arr) =>
+      Array.isArray(arr)
+        ? arr.map((s) => (typeof s === "string" ? s.trim() : "")).filter(Boolean)
+        : []
+    );
+
 const biomarkerRawSchema = z.object({
   name: nullSafeString("Biomarker"),
   value: z.union([z.number(), z.string()]),
@@ -104,6 +118,7 @@ const biomarkerRawSchema = z.object({
   status: z.any().optional(),
   explanationEn: nullSafeString("Measured laboratory biomarker result."),
   explanationUr: nullSafeString("Yeh aap ke lab test ka nateeja hai."),
+  explanationUrduScript: nullSafeString("یہ آپ کے لیب ٹیسٹ کا نتیجہ ہے۔"),
 });
 
 const geminiReportRawSchema = z.object({
@@ -118,9 +133,19 @@ const geminiReportRawSchema = z.object({
   overallSummaryUr: nullSafeString(
     "Aap ki lab report ka khulasa nikal liya gaya hai aur ghair-mamooli values ki nishandahi kar di gayi hai."
   ),
+  overallSummaryUrduScript: nullSafeString(
+    "آپ کی لیب رپورٹ کا خلاصہ نکال لیا گیا ہے اور غیر معمولی نتائج کی نشاندہی کر دی گئی ہے۔"
+  ),
   biomarkers: z.array(biomarkerRawSchema).nullable().optional(),
-  questionsForDoctor: z
-    .array(z.union([z.string(), z.null(), z.undefined()]))
+  questionsForDoctor: nullSafeStringArray(),
+  questionsForDoctorRoman: nullSafeStringArray(),
+  questionsForDoctorUrduScript: nullSafeStringArray(),
+  wellnessTips: z
+    .object({
+      en: nullSafeStringArray(),
+      roman: nullSafeStringArray(),
+      urduScript: nullSafeStringArray(),
+    })
     .nullable()
     .optional(),
 });
@@ -273,8 +298,9 @@ function formatGeminiHttpError(
 }
 
 /**
- * Analyzes an uploaded lab report image or PDF via Gemini and returns structured
- * English + Roman Urdu biomarker insights and questions for a doctor.
+ * Analyzes an uploaded lab report image or PDF via Gemini and returns trilingual
+ * (English, Roman Urdu, Urdu Script) biomarker insights, Pakistani wellness tips,
+ * and tailored questions for a doctor.
  */
 export async function analyzeLabReportWithGemini(params: {
   fileBase64: string;
@@ -299,28 +325,38 @@ export async function analyzeLabReportWithGemini(params: {
   }
 
   const todayIso = getTodayIso();
-  const prompt = `You are LabLens AI, a clear and empathetic clinical laboratory report explainer for patients and families.
+  const prompt = `You are LabLens AI, a clear, empathetic clinical laboratory report explainer for Pakistani patients and families.
 Today's date is ${todayIso}.
 
 Examine the attached document (${params.mimeType}).
-1. First verify whether it is a medical laboratory test report (CBC, Lipid Profile, LFT, KFT/RFT, Thyroid, HbA1c, Urine/Stool, Electrolytes, etc.). If it is clearly NOT a medical lab report (e.g., selfie, scenery, receipt, blank page), set "isLabReport": false and explain in "rejectionReason".
+1. First verify whether it is a medical laboratory test report (CBC, Lipid Profile, LFT, KFT/RFT, Thyroid, HbA1c, Vitamin D/B12, Uric Acid, Urine/Stool, Electrolytes, etc.). If it is clearly NOT a medical lab report, set "isLabReport": false and explain in "rejectionReason".
 2. Otherwise set "isLabReport": true and extract:
-   - "reportTitle": descriptive name of the panel (e.g., "Complete Blood Count (CBC)", "Lipid Profile").
-   - "reportDate": printed collection/report date formatted as YYYY-MM-DD (if missing or unreadable, return "${todayIso}").
+   - "reportTitle": descriptive name of the panel (e.g., "Complete Blood Count (CBC)", "Fasting Lipid Profile").
+   - "reportDate": printed collection/report date as YYYY-MM-DD (default "${todayIso}").
    - "patientName": printed patient name if visible, otherwise "Patient".
-   - "overallSummaryEn": 2–3 calm, plain-English sentences summarizing key findings without diagnosing or prescribing.
-   - "overallSummaryUr": 2–3 simple, natural Roman Urdu sentences summarizing key findings clearly for Pakistani/South Asian families.
+   - Trilingual summaries (2-3 plain-language sentences each, educational only, never diagnosing):
+     * "overallSummaryEn": plain English
+     * "overallSummaryUr": simple, natural Roman Urdu
+     * "overallSummaryUrduScript": natural Urdu script (اردو)
    - "biomarkers": array of ALL numeric test rows visible on the report:
-     * "name": standardized biomarker name (e.g., "Hemoglobin", "WBC Count", "Platelets", "Total Cholesterol", "LDL Cholesterol", "HbA1c", "ALT (SGPT)", "Creatinine", "TSH").
-     * "value": strictly a plain numeric number (e.g. 10.4, NOT "10.4 g/dL"). Skip qualitative non-numeric rows.
-     * "unit": unit string (e.g., "g/dL", "mg/dL", "%", "10^3/uL").
-     * "referenceRange": printed reference interval (e.g., "12.0 - 16.0 g/dL").
-     * "status": strictly one of "Normal", "Low", "High", or "Critical" (use "Critical" only for markedly dangerous out-of-range values).
-     * "explanationEn": 1–2 plain-English sentences explaining what this marker measures and what the result means.
-     * "explanationUr": 1–2 clear Roman Urdu sentences explaining what this marker measures and what the result means.
-   - "questionsForDoctor": 4–5 specific, practical questions the patient can ask their doctor based on their actual out-of-range values (or general preventive questions if all values are normal).
+     * "name": standardized biomarker name (e.g., "Hemoglobin", "WBC Count", "Platelets", "Total Cholesterol", "LDL Cholesterol", "HbA1c", "Vitamin D", "Uric Acid", "ALT (SGPT)", "Creatinine", "TSH").
+     * "value": plain numeric number (e.g. 10.4, NOT "10.4 g/dL"). Skip non-numeric rows.
+     * "unit": unit string (e.g., "g/dL", "mg/dL", "%", "ng/mL").
+     * "referenceRange": printed reference range.
+     * "status": strictly one of "Normal", "Borderline", "Low", "High", or "Critical".
+     * "explanationEn": 1-2 plain English sentences.
+     * "explanationUr": 1-2 clear Roman Urdu sentences.
+     * "explanationUrduScript": 1-2 natural Urdu script sentences (اردو).
+   - Doctor questions (4 practical, specific questions based on actual results) in all 3 languages:
+     * "questionsForDoctor": array of English questions
+     * "questionsForDoctorRoman": array of matching Roman Urdu questions
+     * "questionsForDoctorUrduScript": array of matching Urdu script questions (اردو)
+   - "wellnessTips": 3-4 general Pakistani diet & daily lifestyle wellness ideas tailored to out-of-range markers (e.g., palak, chana, khajoor, morning sunlight, hydration, reducing sugary chai/fried items) labeled as general habits to discuss with a doctor:
+     * "en": English tips array
+     * "roman": Roman Urdu tips array
+     * "urduScript": Urdu script tips array (اردو)
 
-Return ONLY raw valid JSON matching this schema:
+Return ONLY valid raw JSON matching this schema:
 {
   "isLabReport": true,
   "rejectionReason": "",
@@ -329,18 +365,27 @@ Return ONLY raw valid JSON matching this schema:
   "patientName": "string",
   "overallSummaryEn": "string",
   "overallSummaryUr": "string",
+  "overallSummaryUrduScript": "string",
   "biomarkers": [
     {
       "name": "string",
       "value": 0,
       "unit": "string",
       "referenceRange": "string",
-      "status": "Normal | Low | High | Critical",
+      "status": "Normal | Borderline | Low | High | Critical",
       "explanationEn": "string",
-      "explanationUr": "string"
+      "explanationUr": "string",
+      "explanationUrduScript": "string"
     }
   ],
-  "questionsForDoctor": ["string"]
+  "questionsForDoctor": ["string"],
+  "questionsForDoctorRoman": ["string"],
+  "questionsForDoctorUrduScript": ["string"],
+  "wellnessTips": {
+    "en": ["string"],
+    "roman": ["string"],
+    "urduScript": ["string"]
+  }
 }`;
 
   const parts: Array<Record<string, unknown>> = [
@@ -353,7 +398,6 @@ Return ONLY raw valid JSON matching this schema:
     },
   ];
 
-  // Try primary model ('gemini-3.5-flash-lite') across keys, then fallback ('gemini-2.5-flash')
   const attempts: Array<{ apiKey: string; model: string }> = [];
   for (const model of ALLOWED_GEMINI_MODELS) {
     for (const apiKey of apiKeys) {
@@ -362,7 +406,7 @@ Return ONLY raw valid JSON matching this schema:
   }
 
   let lastResult: EndpointResult | null = null;
-  let lastModel = PRIMARY_GEMINI_MODEL;
+  let lastModel: string = PRIMARY_GEMINI_MODEL;
 
   for (let idx = 0; idx < attempts.length; idx += 1) {
     const { apiKey, model } = attempts[idx];
@@ -455,6 +499,7 @@ Return ONLY raw valid JSON matching this schema:
         status: normalizeStatus(item.status),
         explanationEn: item.explanationEn,
         explanationUr: item.explanationUr,
+        explanationUrduScript: item.explanationUrduScript,
       };
     })
     .filter((item): item is NonNullable<typeof item> => item !== null);
@@ -467,10 +512,61 @@ Return ONLY raw valid JSON matching this schema:
     );
   }
 
-  const questions = (data.questionsForDoctor || [])
-    .map((q) => (typeof q === "string" ? q.trim() : ""))
-    .filter(Boolean)
-    .slice(0, 6);
+  const defaultQuestionsEn = [
+    "Which out-of-range values need follow-up testing or dietary adjustments?",
+    "Do any of these findings explain my current symptoms?",
+    "When should I repeat this lab panel to monitor progress?",
+    "Are there any medications or supplements I should discuss before changing?",
+  ];
+
+  const questionsEn =
+    data.questionsForDoctor.length > 0
+      ? data.questionsForDoctor.slice(0, 6)
+      : defaultQuestionsEn;
+
+  const questionsRoman =
+    data.questionsForDoctorRoman.length > 0
+      ? data.questionsForDoctorRoman.slice(0, 6)
+      : [
+          "Kaun si ghair-mamooli values ke liye mazeed test ya parhez zaroori hai?",
+          "Kya yeh nateeje meri mojooda alamaat ki wajah ban sakte hain?",
+          "Mujhe yeh test dobara kab karwana chahiye?",
+          "Kya mujhe apni mojooda dawaiyan ya supplements jari rakhni chahiye?",
+        ];
+
+  const questionsUrduScript =
+    data.questionsForDoctorUrduScript.length > 0
+      ? data.questionsForDoctorUrduScript.slice(0, 6)
+      : [
+          "کون سی غیر معمولی قدروں کے لیے مزید ٹیسٹ یا غذائی احتیاط ضروری ہے؟",
+          "کیا یہ نتائج میری موجودہ علامات کی وضاحت کرتے ہیں؟",
+          "پیش رفت دیکھنے کے لیے مجھے یہ ٹیسٹ دوبارہ کب کرانا چاہیے؟",
+          "کیا کوئی دوائیں یا سپلیمنٹس ہیں جن پر بات کرنا ضروری ہے؟",
+        ];
+
+  const wellnessTips = {
+    en:
+      data.wellnessTips?.en && data.wellnessTips.en.length > 0
+        ? data.wellnessTips.en.slice(0, 5)
+        : [
+            "Stay well-hydrated with plain water and balanced home-cooked meals; discuss targeted nutrition plans with your doctor.",
+            "Include fresh seasonal vegetables, lentils (daal), and moderate daily walking as approved by your physician.",
+          ],
+    roman:
+      data.wellnessTips?.roman && data.wellnessTips.roman.length > 0
+        ? data.wellnessTips.roman.slice(0, 5)
+        : [
+            "Saada pani ka istemal barhayein aur ghar ka mutawazan khana khayein; makhsoos ghiza par doctor se mashwara karein.",
+            "Rozana halki walk aur taza sabziyon/daal ko apne mamool mein shamil karein.",
+          ],
+    urduScript:
+      data.wellnessTips?.urduScript && data.wellnessTips.urduScript.length > 0
+        ? data.wellnessTips.urduScript.slice(0, 5)
+        : [
+            "سادہ پانی کا مناسب استعمال رکھیں اور گھر کا متوازن کھانا کھائیں؛ مخصوص غذا کے لیے ڈاکٹر سے مشورہ کریں۔",
+            "روزانہ ہلکی چہل قدمی اور تازہ سبزیاں و دالیں اپنی روزمرہ غذا میں شامل کریں۔",
+          ],
+  };
 
   return {
     reportTitle: data.reportTitle,
@@ -478,15 +574,11 @@ Return ONLY raw valid JSON matching this schema:
     patientName: data.patientName || "Patient",
     overallSummaryEn: data.overallSummaryEn,
     overallSummaryUr: data.overallSummaryUr,
+    overallSummaryUrduScript: data.overallSummaryUrduScript,
     biomarkers,
-    questionsForDoctor:
-      questions.length > 0
-        ? questions
-        : [
-            "Which out-of-range values need follow-up testing or dietary adjustments?",
-            "Do any of these findings explain my current symptoms?",
-            "When should I repeat this lab panel to monitor progress?",
-            "Are there any medications or supplements I should discuss before changing?",
-          ],
+    questionsForDoctor: questionsEn,
+    questionsForDoctorRoman: questionsRoman,
+    questionsForDoctorUrduScript: questionsUrduScript,
+    wellnessTips,
   };
 }
