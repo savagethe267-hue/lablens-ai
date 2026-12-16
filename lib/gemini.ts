@@ -1,5 +1,11 @@
 import { z } from "zod";
-import type { BiomarkerStatus, LabReportData } from "@/types/report";
+import type {
+  BiomarkerStatus,
+  DesiDietPlan,
+  DoctorQuestionItem,
+  DoctorQuestionPriority,
+  LabReportData,
+} from "@/types/report";
 
 export class GeminiAnalysisError extends Error {
   status: number;
@@ -79,6 +85,12 @@ function normalizeStatus(rawStatus: unknown): BiomarkerStatus {
   return "Normal";
 }
 
+function normalizePriority(rawPriority: unknown): DoctorQuestionPriority {
+  const val = String(rawPriority || "").trim().toLowerCase();
+  if (val.includes("high")) return "High Priority";
+  return "Routine";
+}
+
 function parseNumericValue(raw: unknown): number | null {
   if (typeof raw === "number" && Number.isFinite(raw)) {
     return raw;
@@ -110,6 +122,36 @@ const nullSafeStringArray = () =>
         : []
     );
 
+const trilingualTextRawSchema = (fallbackEn: string, fallbackRoman: string, fallbackUrdu: string) =>
+  z
+    .object({
+      en: nullSafeString(fallbackEn),
+      roman: nullSafeString(fallbackRoman),
+      urduScript: nullSafeString(fallbackUrdu),
+    })
+    .nullable()
+    .optional()
+    .transform((val) => ({
+      en: val?.en || fallbackEn,
+      roman: val?.roman || fallbackRoman,
+      urduScript: val?.urduScript || fallbackUrdu,
+    }));
+
+const trilingualListRawSchema = () =>
+  z
+    .object({
+      en: nullSafeStringArray(),
+      roman: nullSafeStringArray(),
+      urduScript: nullSafeStringArray(),
+    })
+    .nullable()
+    .optional()
+    .transform((val) => ({
+      en: val?.en || [],
+      roman: val?.roman || [],
+      urduScript: val?.urduScript || [],
+    }));
+
 const biomarkerRawSchema = z.object({
   name: nullSafeString("Biomarker"),
   value: z.union([z.number(), z.string()]),
@@ -119,6 +161,13 @@ const biomarkerRawSchema = z.object({
   explanationEn: nullSafeString("Measured laboratory biomarker result."),
   explanationUr: nullSafeString("Yeh aap ke lab test ka nateeja hai."),
   explanationUrduScript: nullSafeString("یہ آپ کے لیب ٹیسٹ کا نتیجہ ہے۔"),
+});
+
+const structuredQuestionRawSchema = z.object({
+  priority: z.any().optional(),
+  en: nullSafeString(""),
+  roman: nullSafeString(""),
+  urduScript: nullSafeString(""),
 });
 
 const geminiReportRawSchema = z.object({
@@ -137,17 +186,38 @@ const geminiReportRawSchema = z.object({
     "آپ کی لیب رپورٹ کا خلاصہ نکال لیا گیا ہے اور غیر معمولی نتائج کی نشاندہی کر دی گئی ہے۔"
   ),
   biomarkers: z.array(biomarkerRawSchema).nullable().optional(),
+  structuredQuestions: z.array(structuredQuestionRawSchema).nullable().optional(),
   questionsForDoctor: nullSafeStringArray(),
   questionsForDoctorRoman: nullSafeStringArray(),
   questionsForDoctorUrduScript: nullSafeStringArray(),
-  wellnessTips: z
+  desiDietPlan: z
     .object({
-      en: nullSafeStringArray(),
-      roman: nullSafeStringArray(),
-      urduScript: nullSafeStringArray(),
+      nashta: trilingualTextRawSchema(
+        "Boiled egg or chana with whole-wheat roti and low-sugar tea/milk.",
+        "Ubla anda ya kalay chanay, chakki aatay ki roti aur kam cheeni wali chai ya doodh.",
+        "ابلا ہوا انڈا یا کالے چنے، چکی آٹے کی روٹی اور کم چینی والی چائے یا دودھ۔"
+      ),
+      lunch: trilingualTextRawSchema(
+        "Home-cooked daal/sabzi or grilled chicken/fish with fresh kachumar salad and 1–2 rotis.",
+        "Ghar ki paki daal/sabzi ya grilled chicken/machli, taza salad aur 1–2 roti.",
+        "گھر کی بنی دال/سبزی یا گرلڈ چکن/مچھلی، تازہ سلاد اور ایک سے دو روٹی۔"
+      ),
+      snack: trilingualTextRawSchema(
+        "Roasted chickpeas (bhuna chana), 2 dates (khajoor) or a handful of almonds with unsweetened chai.",
+        "Bhuna chana, 2 khajoor ya chand badam aur baghair cheeni/kam cheeni chai.",
+        "بھنا چنا، دو کھجور یا چند بادام اور بغیر چینی یا کم چینی والی چائے۔"
+      ),
+      dinner: trilingualTextRawSchema(
+        "Light mixed vegetables, moong/masoor daal, and whole-wheat roti prepared with minimal oil.",
+        "Halki sabzi, moong/masoor daal aur kam oil mein bani roti.",
+        "ہلکی سبزی، مونگ یا مسور کی دال اور کم تیل میں بنی روٹی۔"
+      ),
+      include: trilingualListRawSchema(),
+      avoid: trilingualListRawSchema(),
     })
     .nullable()
     .optional(),
+  wellnessTips: trilingualListRawSchema().optional(),
 });
 
 function normalizeReportDate(rawDate: string): string {
@@ -299,8 +369,8 @@ function formatGeminiHttpError(
 
 /**
  * Analyzes an uploaded lab report image or PDF via Gemini and returns trilingual
- * (English, Roman Urdu, Urdu Script) biomarker insights, Pakistani wellness tips,
- * and tailored questions for a doctor.
+ * (English, Roman Urdu, Urdu Script) biomarker insights, prioritized Doctor Sawal,
+ * and a structured Pakistani Desi Diet Plan.
  */
 export async function analyzeLabReportWithGemini(params: {
   fileBase64: string;
@@ -336,25 +406,29 @@ Examine the attached document (${params.mimeType}).
    - "patientName": printed patient name if visible, otherwise "Patient".
    - Trilingual summaries (2-3 plain-language sentences each, educational only, never diagnosing):
      * "overallSummaryEn": plain English
-     * "overallSummaryUr": simple, natural Roman Urdu
-     * "overallSummaryUrduScript": natural Urdu script (اردو)
+     * "overallSummaryUr": natural Roman Urdu
+     * "overallSummaryUrduScript": natural Pakistani Urdu script (اردو)
    - "biomarkers": array of ALL numeric test rows visible on the report:
-     * "name": standardized biomarker name (e.g., "Hemoglobin", "WBC Count", "Platelets", "Total Cholesterol", "LDL Cholesterol", "HbA1c", "Vitamin D", "Uric Acid", "ALT (SGPT)", "Creatinine", "TSH").
+     * "name": standardized biomarker name (e.g., "Hemoglobin", "WBC Count", "Platelets", "Total Cholesterol", "LDL Cholesterol", "HbA1c", "Blood Sugar", "Vitamin D", "Uric Acid", "ALT (SGPT)", "Creatinine", "TSH").
      * "value": plain numeric number (e.g. 10.4, NOT "10.4 g/dL"). Skip non-numeric rows.
-     * "unit": unit string (e.g., "g/dL", "mg/dL", "%", "ng/mL").
+     * "unit": unit string.
      * "referenceRange": printed reference range.
      * "status": strictly one of "Normal", "Borderline", "Low", "High", or "Critical".
      * "explanationEn": 1-2 plain English sentences.
-     * "explanationUr": 1-2 clear Roman Urdu sentences.
+     * "explanationUr": 1-2 natural Roman Urdu sentences.
      * "explanationUrduScript": 1-2 natural Urdu script sentences (اردو).
-   - Doctor questions (4 practical, specific questions based on actual results) in all 3 languages:
-     * "questionsForDoctor": array of English questions
-     * "questionsForDoctorRoman": array of matching Roman Urdu questions
-     * "questionsForDoctorUrduScript": array of matching Urdu script questions (اردو)
-   - "wellnessTips": 3-4 general Pakistani diet & daily lifestyle wellness ideas tailored to out-of-range markers (e.g., palak, chana, khajoor, morning sunlight, hydration, reducing sugary chai/fried items) labeled as general habits to discuss with a doctor:
-     * "en": English tips array
-     * "roman": Roman Urdu tips array
-     * "urduScript": Urdu script tips array (اردو)
+   - "structuredQuestions": 5 to 7 specific, practical questions directly referencing the patient's actual abnormal/borderline values (e.g. "Mera Hemoglobin 9.8 g/dL low hai — kya mujhe iron supplement ya mazeed test ki zaroorat hai?"). Each item:
+     * "priority": "High Priority" (for abnormal/borderline/critical markers) or "Routine"
+     * "en": English question
+     * "roman": natural Pakistani Roman Urdu question
+     * "urduScript": natural Urdu script question (اردو)
+   - "desiDietPlan": practical Pakistani Desi Diet Plan tailored specifically to the abnormal biomarkers (low Hb/iron, low Vit D/B12, high glucose/HbA1c, high cholesterol/triglycerides, high uric acid, etc.):
+     * "nashta": { "en", "roman", "urduScript" } (Breakfast e.g. anda, chana, jau/chakki roti, doodh/dahi)
+     * "lunch": { "en", "roman", "urduScript" } (Lunch e.g. palak/saag, daal mash/moong, grilled chicken/machli, salad)
+     * "snack": { "en", "roman", "urduScript" } (Evening chai/snack e.g. bhuna chana, khajoor, badam, sugar-free/kam cheeni chai)
+     * "dinner": { "en", "roman", "urduScript" } (Dinner e.g. halki sabzi, daal, kam oil wali roti)
+     * "include": { "en": ["..."], "roman": ["..."], "urduScript": ["..."] } (3-4 Pakistani foods to include)
+     * "avoid": { "en": ["..."], "roman": ["..."], "urduScript": ["..."] } (3-4 items to limit/avoid e.g. meethi chai, bakery items, samosa/pakora, cold drinks)
 
 Return ONLY valid raw JSON matching this schema:
 {
@@ -378,13 +452,21 @@ Return ONLY valid raw JSON matching this schema:
       "explanationUrduScript": "string"
     }
   ],
-  "questionsForDoctor": ["string"],
-  "questionsForDoctorRoman": ["string"],
-  "questionsForDoctorUrduScript": ["string"],
-  "wellnessTips": {
-    "en": ["string"],
-    "roman": ["string"],
-    "urduScript": ["string"]
+  "structuredQuestions": [
+    {
+      "priority": "High Priority | Routine",
+      "en": "string",
+      "roman": "string",
+      "urduScript": "string"
+    }
+  ],
+  "desiDietPlan": {
+    "nashta": { "en": "string", "roman": "string", "urduScript": "string" },
+    "lunch": { "en": "string", "roman": "string", "urduScript": "string" },
+    "snack": { "en": "string", "roman": "string", "urduScript": "string" },
+    "dinner": { "en": "string", "roman": "string", "urduScript": "string" },
+    "include": { "en": ["string"], "roman": ["string"], "urduScript": ["string"] },
+    "avoid": { "en": ["string"], "roman": ["string"], "urduScript": ["string"] }
   }
 }`;
 
@@ -512,60 +594,137 @@ Return ONLY valid raw JSON matching this schema:
     );
   }
 
-  const defaultQuestionsEn = [
-    "Which out-of-range values need follow-up testing or dietary adjustments?",
-    "Do any of these findings explain my current symptoms?",
-    "When should I repeat this lab panel to monitor progress?",
-    "Are there any medications or supplements I should discuss before changing?",
+  const fallbackQuestions: DoctorQuestionItem[] = [
+    {
+      priority: "High Priority",
+      en: "Which out-of-range values need follow-up testing or targeted treatment?",
+      roman: "Kaun si ghair-mamooli values ke liye mazeed test ya ilaj zaroori hai?",
+      urduScript: "کون سی غیر معمولی قدروں کے لیے مزید ٹیسٹ یا علاج ضروری ہے؟",
+    },
+    {
+      priority: "High Priority",
+      en: "Could these lab findings explain my current symptoms or fatigue?",
+      roman: "Kya yeh lab nateeje meri mojooda alamaat ya kamzori ki wajah ho sakte hain?",
+      urduScript: "کیا یہ لیب نتائج میری موجودہ علامات یا کمزوری کی وجہ ہو سکتے ہیں؟",
+    },
+    {
+      priority: "Routine",
+      en: "Should I adjust my daily Pakistani diet alongside or before starting supplements?",
+      roman: "Kya mujhe supplement ke sath ya pehle rozana ki ghiza mein tabdeeli karni chahiye?",
+      urduScript: "کیا مجھے سپلیمنٹ کے ساتھ روزمرہ کی خوراک میں تبدیلی کرنی چاہیے؟",
+    },
+    {
+      priority: "Routine",
+      en: "When should I repeat this lab test to monitor progress?",
+      roman: "Behtari dekhne ke liye mujhe yeh test dobara kab karwana chahiye?",
+      urduScript: "بہتری دیکھنے کے لیے مجھے یہ ٹیسٹ دوبارہ کب کرانا چاہیے؟",
+    },
+    {
+      priority: "Routine",
+      en: "Are any current medications or herbal remedies affecting these results?",
+      roman: "Kya meri mojooda dawaiyan in nateejon par asar daal rahi hain?",
+      urduScript: "کیا میری موجودہ دوائیں ان نتائج پر اثر ڈال رہی ہیں؟",
+    },
   ];
 
-  const questionsEn =
-    data.questionsForDoctor.length > 0
-      ? data.questionsForDoctor.slice(0, 6)
-      : defaultQuestionsEn;
+  let structuredQuestions: DoctorQuestionItem[] = (
+    data.structuredQuestions || []
+  )
+    .filter((q) => Boolean(q.en))
+    .slice(0, 7)
+    .map((q, idx) => ({
+      priority: normalizePriority(q.priority),
+      en: q.en,
+      roman: q.roman || data.questionsForDoctorRoman[idx] || q.en,
+      urduScript: q.urduScript || data.questionsForDoctorUrduScript[idx] || "",
+    }));
 
-  const questionsRoman =
-    data.questionsForDoctorRoman.length > 0
-      ? data.questionsForDoctorRoman.slice(0, 6)
-      : [
-          "Kaun si ghair-mamooli values ke liye mazeed test ya parhez zaroori hai?",
-          "Kya yeh nateeje meri mojooda alamaat ki wajah ban sakte hain?",
-          "Mujhe yeh test dobara kab karwana chahiye?",
-          "Kya mujhe apni mojooda dawaiyan ya supplements jari rakhni chahiye?",
-        ];
+  if (structuredQuestions.length < 3) {
+    if (data.questionsForDoctor.length > 0) {
+      structuredQuestions = data.questionsForDoctor.slice(0, 7).map((en, i) => ({
+        priority: i < 2 ? "High Priority" : "Routine",
+        en,
+        roman: data.questionsForDoctorRoman[i] || en,
+        urduScript: data.questionsForDoctorUrduScript[i] || "",
+      }));
+    } else {
+      structuredQuestions = fallbackQuestions;
+    }
+  }
 
-  const questionsUrduScript =
-    data.questionsForDoctorUrduScript.length > 0
-      ? data.questionsForDoctorUrduScript.slice(0, 6)
-      : [
-          "کون سی غیر معمولی قدروں کے لیے مزید ٹیسٹ یا غذائی احتیاط ضروری ہے؟",
-          "کیا یہ نتائج میری موجودہ علامات کی وضاحت کرتے ہیں؟",
-          "پیش رفت دیکھنے کے لیے مجھے یہ ٹیسٹ دوبارہ کب کرانا چاہیے؟",
-          "کیا کوئی دوائیں یا سپلیمنٹس ہیں جن پر بات کرنا ضروری ہے؟",
-        ];
-
-  const wellnessTips = {
-    en:
-      data.wellnessTips?.en && data.wellnessTips.en.length > 0
-        ? data.wellnessTips.en.slice(0, 5)
-        : [
-            "Stay well-hydrated with plain water and balanced home-cooked meals; discuss targeted nutrition plans with your doctor.",
-            "Include fresh seasonal vegetables, lentils (daal), and moderate daily walking as approved by your physician.",
-          ],
-    roman:
-      data.wellnessTips?.roman && data.wellnessTips.roman.length > 0
-        ? data.wellnessTips.roman.slice(0, 5)
-        : [
-            "Saada pani ka istemal barhayein aur ghar ka mutawazan khana khayein; makhsoos ghiza par doctor se mashwara karein.",
-            "Rozana halki walk aur taza sabziyon/daal ko apne mamool mein shamil karein.",
-          ],
-    urduScript:
-      data.wellnessTips?.urduScript && data.wellnessTips.urduScript.length > 0
-        ? data.wellnessTips.urduScript.slice(0, 5)
-        : [
-            "سادہ پانی کا مناسب استعمال رکھیں اور گھر کا متوازن کھانا کھائیں؛ مخصوص غذا کے لیے ڈاکٹر سے مشورہ کریں۔",
-            "روزانہ ہلکی چہل قدمی اور تازہ سبزیاں و دالیں اپنی روزمرہ غذا میں شامل کریں۔",
-          ],
+  const desiDietPlan: DesiDietPlan = {
+    nashta: data.desiDietPlan?.nashta ?? {
+      en: "Boiled egg or boiled chana with 1 whole-wheat chakki roti and low-sugar tea/milk.",
+      roman: "Ubla anda ya kalay chanay, 1 chakki aatay ki roti aur kam cheeni wali chai ya doodh.",
+      urduScript: "ابلا ہوا انڈا یا کالے چنے، ایک چکی آٹے کی روٹی اور کم چینی والی چائے یا دودھ۔",
+    },
+    lunch: data.desiDietPlan?.lunch ?? {
+      en: "Seasonal sabzi (like palak/lauki) or daal with grilled chicken/fish, salad, and 1–2 rotis.",
+      roman: "Palak/lauki sabzi ya daal, grilled chicken/machli, taza salad aur 1–2 roti.",
+      urduScript: "پالک یا لوکی کی سبزی یا دال، گرلڈ چکن یا مچھلی، تازہ سلاد اور ایک سے دو روٹی۔",
+    },
+    snack: data.desiDietPlan?.snack ?? {
+      en: "Roasted chickpeas (bhuna chana), 2 dates (khajoor), or almonds with sugar-free tea.",
+      roman: "Bhuna chana, 2 khajoor ya chand badam aur baghair cheeni wali chai.",
+      urduScript: "بھنا چنا، دو کھجور یا چند بادام اور بغیر چینی والی چائے۔",
+    },
+    dinner: data.desiDietPlan?.dinner ?? {
+      en: "Light daal moong/masoor or mixed vegetables with whole-wheat roti made with minimal oil.",
+      roman: "Halki moong/masoor daal ya sabzi aur kam oil mein bani roti.",
+      urduScript: "ہلکی مونگ یا مسور کی دال یا سبزی اور کم تیل میں بنی روٹی۔",
+    },
+    include: {
+      en:
+        data.desiDietPlan?.include?.en.length
+          ? data.desiDietPlan.include.en
+          : [
+              "Fresh leafy greens (palak, saag) & lentils (daal)",
+              "Whole-wheat chakki atta roti & seasonal salads",
+              "Plain water (8+ glasses) and soaked almonds/dates in moderation",
+            ],
+      roman:
+        data.desiDietPlan?.include?.roman.length
+          ? data.desiDietPlan.include.roman
+          : [
+              "Taza sabziyan (palak, saag) aur daalein",
+              "Chakki aatay ki roti aur kachumar salad",
+              "Saada pani (8 glass) aur munasib miqdar mein badam/khajoor",
+            ],
+      urduScript:
+        data.desiDietPlan?.include?.urduScript.length
+          ? data.desiDietPlan.include.urduScript
+          : [
+              "تازہ پالک، ساگ اور دالیں",
+              "چکی آٹے کی روٹی اور تازہ سلاد",
+              "سادہ پانی اور اعتدال میں بادام و کھجور",
+            ],
+    },
+    avoid: {
+      en:
+        data.desiDietPlan?.avoid?.en.length
+          ? data.desiDietPlan.avoid.en
+          : [
+              "Sugary doodh patti chai, cold drinks, and packaged juices",
+              "Deep-fried samosas, pakoras, and heavy paratha/ghee",
+              "White-flour bakery biscuits, cakes, and late-night heavy meals",
+            ],
+      roman:
+        data.desiDietPlan?.avoid?.roman.length
+          ? data.desiDietPlan.avoid.roman
+          : [
+              "Zyada cheeni wali chai, cold drinks aur dabba juice",
+              "Samose, pakoray, paratha aur zyada ghee wali cheezein",
+              "Bakery biscuits, cake aur raat der se bhari khana",
+            ],
+      urduScript:
+        data.desiDietPlan?.avoid?.urduScript.length
+          ? data.desiDietPlan.avoid.urduScript
+          : [
+              "زیادہ چینی والی چائے، کولڈ ڈرنکس اور ڈبہ جوس",
+              "سموسے، پکوڑے، پراٹھا اور زیادہ گھی والی غذائیں",
+              "بیکری کے بسکٹ، کیک اور رات دیر سے بھاری کھانا",
+            ],
+    },
   };
 
   return {
@@ -576,9 +735,11 @@ Return ONLY valid raw JSON matching this schema:
     overallSummaryUr: data.overallSummaryUr,
     overallSummaryUrduScript: data.overallSummaryUrduScript,
     biomarkers,
-    questionsForDoctor: questionsEn,
-    questionsForDoctorRoman: questionsRoman,
-    questionsForDoctorUrduScript: questionsUrduScript,
-    wellnessTips,
+    questionsForDoctor: structuredQuestions.map((q) => q.en),
+    questionsForDoctorRoman: structuredQuestions.map((q) => q.roman),
+    questionsForDoctorUrduScript: structuredQuestions.map((q) => q.urduScript),
+    structuredQuestions,
+    desiDietPlan,
+    wellnessTips: desiDietPlan.include,
   };
 }

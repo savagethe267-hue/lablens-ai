@@ -30,6 +30,35 @@ const createReportSchema = z.object({
   questionsForDoctor: z.array(z.string()).default([]),
   questionsForDoctorRoman: z.array(z.string()).optional().default([]),
   questionsForDoctorUrduScript: z.array(z.string()).optional().default([]),
+  structuredQuestions: z
+    .array(
+      z.object({
+        priority: z.enum(["High Priority", "Routine"]).default("Routine"),
+        en: z.string(),
+        roman: z.string().optional().default(""),
+        urduScript: z.string().optional().default(""),
+      })
+    )
+    .optional()
+    .default([]),
+  desiDietPlan: z
+    .object({
+      nashta: z.object({ en: z.string(), roman: z.string(), urduScript: z.string() }),
+      lunch: z.object({ en: z.string(), roman: z.string(), urduScript: z.string() }),
+      snack: z.object({ en: z.string(), roman: z.string(), urduScript: z.string() }),
+      dinner: z.object({ en: z.string(), roman: z.string(), urduScript: z.string() }),
+      include: z.object({
+        en: z.array(z.string()),
+        roman: z.array(z.string()),
+        urduScript: z.array(z.string()),
+      }),
+      avoid: z.object({
+        en: z.array(z.string()),
+        roman: z.array(z.string()),
+        urduScript: z.array(z.string()),
+      }),
+    })
+    .optional(),
   wellnessTips: z
     .object({
       en: z.array(z.string()).default([]),

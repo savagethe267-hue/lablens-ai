@@ -7,6 +7,36 @@ export type BiomarkerStatus =
   | "High"
   | "Critical";
 
+export type DoctorQuestionPriority = "High Priority" | "Routine";
+
+export interface DoctorQuestionItem {
+  priority: DoctorQuestionPriority;
+  en: string;
+  roman: string;
+  urduScript: string;
+}
+
+export interface TrilingualText {
+  en: string;
+  roman: string;
+  urduScript: string;
+}
+
+export interface TrilingualList {
+  en: string[];
+  roman: string[];
+  urduScript: string[];
+}
+
+export interface DesiDietPlan {
+  nashta: TrilingualText;
+  lunch: TrilingualText;
+  snack: TrilingualText;
+  dinner: TrilingualText;
+  include: TrilingualList;
+  avoid: TrilingualList;
+}
+
 export interface BiomarkerItem {
   name: string;
   value: number;
@@ -35,9 +65,11 @@ export interface LabReportData {
   overallSummaryUr: string; // Roman Urdu
   overallSummaryUrduScript?: string; // Proper اردو script
   biomarkers: BiomarkerItem[];
-  questionsForDoctor: string[]; // English questions
+  questionsForDoctor: string[]; // English plain array (kept for compatibility)
   questionsForDoctorRoman?: string[];
   questionsForDoctorUrduScript?: string[];
+  structuredQuestions?: DoctorQuestionItem[];
+  desiDietPlan?: DesiDietPlan;
   wellnessTips?: WellnessTipsTrilingual;
   isSample?: boolean;
   createdAt?: string;

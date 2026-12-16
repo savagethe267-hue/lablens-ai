@@ -19,11 +19,46 @@ const BiomarkerSchema = new Schema(
   { _id: false }
 );
 
-const WellnessTipsSchema = new Schema(
+const TrilingualTextSchema = new Schema(
+  {
+    en: { type: String, default: "", trim: true },
+    roman: { type: String, default: "", trim: true },
+    urduScript: { type: String, default: "", trim: true },
+  },
+  { _id: false }
+);
+
+const TrilingualListSchema = new Schema(
   {
     en: { type: [String], default: [] },
     roman: { type: [String], default: [] },
     urduScript: { type: [String], default: [] },
+  },
+  { _id: false }
+);
+
+const DoctorQuestionSchema = new Schema(
+  {
+    priority: {
+      type: String,
+      enum: ["High Priority", "Routine"],
+      default: "Routine",
+    },
+    en: { type: String, required: true, trim: true },
+    roman: { type: String, default: "", trim: true },
+    urduScript: { type: String, default: "", trim: true },
+  },
+  { _id: false }
+);
+
+const DesiDietPlanSchema = new Schema(
+  {
+    nashta: { type: TrilingualTextSchema, default: undefined },
+    lunch: { type: TrilingualTextSchema, default: undefined },
+    snack: { type: TrilingualTextSchema, default: undefined },
+    dinner: { type: TrilingualTextSchema, default: undefined },
+    include: { type: TrilingualListSchema, default: undefined },
+    avoid: { type: TrilingualListSchema, default: undefined },
   },
   { _id: false }
 );
@@ -51,7 +86,9 @@ const ReportSchema = new Schema({
   questionsForDoctor: { type: [String], default: [] },
   questionsForDoctorRoman: { type: [String], default: [] },
   questionsForDoctorUrduScript: { type: [String], default: [] },
-  wellnessTips: { type: WellnessTipsSchema, default: undefined },
+  structuredQuestions: { type: [DoctorQuestionSchema], default: [] },
+  desiDietPlan: { type: DesiDietPlanSchema, default: undefined },
+  wellnessTips: { type: TrilingualListSchema, default: undefined },
   createdAt: { type: Date, default: Date.now, index: true },
 });
 

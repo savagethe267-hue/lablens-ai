@@ -161,30 +161,77 @@ export function downloadDoctorVisitPdf(report: LabReportData): void {
 
   y += 16;
 
-  // Diet & Lifestyle Notes (if available)
-  const enTips = report.wellnessTips?.en || [];
-  if (enTips.length > 0) {
-    ensureSpace(50);
+  // Structured Pakistani Desi Diet Plan (if available)
+  if (report.desiDietPlan) {
+    ensureSpace(80);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(11.5);
     doc.setTextColor(15, 23, 42);
-    doc.text("General Diet & Lifestyle Notes (Discuss With Your Doctor)", margin, y);
+    doc.text("Pakistani Desi Diet & Lifestyle Notes (Discuss With Doctor)", margin, y);
     y += 14;
 
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(9.5);
-    doc.setTextColor(51, 65, 85);
-    for (const tip of enTips) {
-      const tipLines = doc.splitTextToSize(`• ${tip}`, maxWidth);
-      ensureSpace(tipLines.length * 13 + 4);
-      doc.text(tipLines, margin, y);
-      y += tipLines.length * 13 + 3;
+    const mealRows: Array<[string, string]> = [
+      ["Nashta (Breakfast)", report.desiDietPlan.nashta.en],
+      ["Dopehar (Lunch)", report.desiDietPlan.lunch.en],
+      ["Sham Snack / Chai", report.desiDietPlan.snack.en],
+      ["Raat (Dinner)", report.desiDietPlan.dinner.en],
+    ];
+
+    doc.setFontSize(9);
+    for (const [label, body] of mealRows) {
+      const lines = doc.splitTextToSize(`${label}: ${body}`, maxWidth);
+      ensureSpace(lines.length * 12 + 4);
+      doc.setFont("helvetica", "bold");
+      doc.setTextColor(15, 118, 110);
+      doc.text(`${label}:`, margin, y);
+      doc.setFont("helvetica", "normal");
+      doc.setTextColor(51, 65, 85);
+      const bodyLines = doc.splitTextToSize(body, maxWidth - 108);
+      doc.text(bodyLines, margin + 108, y);
+      y += Math.max(13, bodyLines.length * 12) + 4;
+    }
+
+    if (report.desiDietPlan.include.en.length > 0) {
+      y += 4;
+      doc.setFont("helvetica", "bold");
+      doc.setTextColor(4, 120, 87);
+      doc.text("Include:", margin, y);
+      y += 12;
+      doc.setFont("helvetica", "normal");
+      doc.setTextColor(51, 65, 85);
+      for (const item of report.desiDietPlan.include.en) {
+        const lines = doc.splitTextToSize(`• ${item}`, maxWidth);
+        ensureSpace(lines.length * 12 + 3);
+        doc.text(lines, margin, y);
+        y += lines.length * 12 + 2;
+      }
+    }
+
+    if (report.desiDietPlan.avoid.en.length > 0) {
+      y += 4;
+      doc.setFont("helvetica", "bold");
+      doc.setTextColor(190, 18, 60);
+      doc.text("Limit / Avoid:", margin, y);
+      y += 12;
+      doc.setFont("helvetica", "normal");
+      doc.setTextColor(51, 65, 85);
+      for (const item of report.desiDietPlan.avoid.en) {
+        const lines = doc.splitTextToSize(`• ${item}`, maxWidth);
+        ensureSpace(lines.length * 12 + 3);
+        doc.text(lines, margin, y);
+        y += lines.length * 12 + 2;
+      }
     }
     y += 10;
   }
 
-  // Questions for Your Doctor
-  if (report.questionsForDoctor.length > 0) {
+  // Questions for Your Doctor (with Priority)
+  const pdfQuestions =
+    report.structuredQuestions && report.structuredQuestions.length > 0
+      ? report.structuredQuestions.map((q) => `[${q.priority}] ${q.en}`)
+      : report.questionsForDoctor;
+
+  if (pdfQuestions.length > 0) {
     ensureSpace(50);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(11.5);
@@ -195,7 +242,7 @@ export function downloadDoctorVisitPdf(report: LabReportData): void {
     doc.setFont("helvetica", "normal");
     doc.setFontSize(9.5);
     doc.setTextColor(30, 41, 59);
-    report.questionsForDoctor.forEach((question, idx) => {
+    pdfQuestions.forEach((question, idx) => {
       const qLines = doc.splitTextToSize(`${idx + 1}. ${question}`, maxWidth);
       ensureSpace(qLines.length * 13 + 4);
       doc.text(qLines, margin, y);
