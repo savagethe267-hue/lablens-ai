@@ -116,14 +116,6 @@ export async function POST(request: Request) {
     const effectiveMime =
       normalizedMime === "image/jpg" ? "image/jpeg" : normalizedMime;
 
-    const customKey = (
-      request.headers.get("x-custom-api-key") ||
-      request.headers.get("x-user-gemini-key") ||
-      ""
-    )
-      .trim()
-      .replace(/^["']|["']$/g, "")
-      .trim();
     const envGroq = (process.env.GROQ_API_KEY || "")
       .trim()
       .replace(/^["']|["']$/g, "")
@@ -133,13 +125,13 @@ export async function POST(request: Request) {
       .replace(/^["']|["']$/g, "")
       .trim();
 
-    const apiKey = customKey || envGroq || envGemini;
+    const apiKey = envGroq || envGemini;
 
     if (!apiKey) {
       return NextResponse.json(
         {
           error:
-            "No AI API key configured on the server. Paste a Groq Key (gsk_...) or Gemini Key (AIzaSy...) above to analyze immediately.",
+            "AI service is not configured on the server (missing GROQ_API_KEY or GEMINI_API_KEY).",
         },
         { status: 500 }
       );
@@ -160,8 +152,7 @@ export async function POST(request: Request) {
         if (
           groqError instanceof AIProviderError &&
           groqError.code === "GROQ_VISION_UNAVAILABLE" &&
-          envGemini &&
-          !customKey
+          envGemini
         ) {
           extractedReport = await analyzeLabReportWithGemini({
             images: cleanImages,
