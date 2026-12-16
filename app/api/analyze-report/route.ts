@@ -3,11 +3,9 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getServerSession } from "@/lib/auth";
 import { connectDB, isMongoConfigured } from "@/lib/db";
-import {
-  analyzeLabReportWithGemini,
-  GeminiAnalysisError,
-  stripDataUrlPrefix,
-} from "@/lib/gemini";
+import { analyzeLabReportWithGemini } from "@/lib/gemini";
+import { analyzeLabReportWithGroq } from "@/lib/groq";
+import { AIProviderError, stripDataUrlPrefix } from "@/lib/reportSchema";
 import Profile from "@/models/Profile";
 import Report from "@/models/Report";
 
@@ -24,12 +22,22 @@ const ALLOWED_MIME_TYPES = new Set([
 const MAX_REQUEST_BYTES = 5_200_000;
 const MAX_PDF_BYTES = 3.5 * 1024 * 1024;
 
-const analyzeRequestSchema = z.object({
-  fileBase64: z.string().min(50, "Please upload a valid lab report file."),
-  mimeType: z.string().min(3, "Missing file MIME type."),
-  profileId: z.string().optional(),
-  patientName: z.string().optional(),
-});
+const analyzeRequestSchema = z
+  .object({
+    fileBase64: z.string().optional(),
+    images: z.array(z.string()).optional(),
+    mimeType: z.string().optional().default("image/jpeg"),
+    reportText: z.string().optional(),
+    profileId: z.string().optional(),
+    patientName: z.string().optional(),
+  })
+  .refine(
+    (data) =>
+      Boolean(data.fileBase64 && data.fileBase64.length >= 50) ||
+      Boolean(data.images && data.images.some((i) => i.length >= 50)) ||
+      Boolean(data.reportText && data.reportText.trim().length >= 15),
+    { message: "Please upload a valid lab report photo/PDF or report text." }
+  );
 
 function estimateBase64Bytes(cleanBase64: string): number {
   const padding = cleanBase64.endsWith("==")
@@ -86,9 +94,19 @@ export async function POST(request: Request) {
       );
     }
 
-    const cleanBase64 = stripDataUrlPrefix(parsed.data.fileBase64);
-    const decodedBytes = estimateBase64Bytes(cleanBase64);
-    if (normalizedMime === "application/pdf" && decodedBytes > MAX_PDF_BYTES) {
+    const rawImages = [
+      ...(parsed.data.images || []),
+      ...(parsed.data.fileBase64 ? [parsed.data.fileBase64] : []),
+    ];
+    const cleanImages = [
+      ...new Set(rawImages.map((i) => stripDataUrlPrefix(i)).filter((i) => i.length >= 50)),
+    ].slice(0, 2);
+
+    if (
+      normalizedMime === "application/pdf" &&
+      cleanImages[0] &&
+      estimateBase64Bytes(cleanImages[0]) > MAX_PDF_BYTES
+    ) {
       return NextResponse.json(
         { error: "PDF file exceeds the 3.5 MB size limit." },
         { status: 400 }
@@ -98,28 +116,73 @@ export async function POST(request: Request) {
     const effectiveMime =
       normalizedMime === "image/jpg" ? "image/jpeg" : normalizedMime;
 
-    const headerKey = (request.headers.get("x-user-gemini-key") || "")
+    const customKey = (
+      request.headers.get("x-custom-api-key") ||
+      request.headers.get("x-user-gemini-key") ||
+      ""
+    )
       .trim()
       .replace(/^["']|["']$/g, "")
       .trim();
-    const envKey = (process.env.GEMINI_API_KEY || "")
+    const envGroq = (process.env.GROQ_API_KEY || "")
       .trim()
       .replace(/^["']|["']$/g, "")
       .trim();
-    const apiKey = headerKey || envKey;
+    const envGemini = (process.env.GEMINI_API_KEY || "")
+      .trim()
+      .replace(/^["']|["']$/g, "")
+      .trim();
+
+    const apiKey = customKey || envGroq || envGemini;
 
     if (!apiKey) {
       return NextResponse.json(
-        { error: "Gemini API key is not configured on the server. Paste an AIzaSy... key below to analyze immediately." },
+        {
+          error:
+            "No AI API key configured on the server. Paste a Groq Key (gsk_...) or Gemini Key (AIzaSy...) above to analyze immediately.",
+        },
         { status: 500 }
       );
     }
 
-    const extractedReport = await analyzeLabReportWithGemini({
-      fileBase64: cleanBase64,
-      mimeType: effectiveMime,
-      apiKey,
-    });
+    let extractedReport;
+    if (apiKey.startsWith("gsk_")) {
+      try {
+        extractedReport = await analyzeLabReportWithGroq({
+          images: cleanImages,
+          mimeType: effectiveMime,
+          reportText: parsed.data.reportText,
+          apiKey,
+        });
+      } catch (groqError) {
+        // If user uploaded a photo (no PDF text) and this Groq org lacks vision model access,
+        // automatically fall back to configured GEMINI_API_KEY vision if available.
+        if (
+          groqError instanceof AIProviderError &&
+          groqError.code === "GROQ_VISION_UNAVAILABLE" &&
+          envGemini &&
+          !customKey
+        ) {
+          extractedReport = await analyzeLabReportWithGemini({
+            images: cleanImages,
+            fileBase64: cleanImages[0],
+            mimeType: effectiveMime,
+            reportText: parsed.data.reportText,
+            apiKey: envGemini,
+          });
+        } else {
+          throw groqError;
+        }
+      }
+    } else {
+      extractedReport = await analyzeLabReportWithGemini({
+        images: cleanImages,
+        fileBase64: cleanImages[0],
+        mimeType: effectiveMime,
+        reportText: parsed.data.reportText,
+        apiKey,
+      });
+    }
 
     const session = await getServerSession();
     if (!session) {
@@ -199,7 +262,7 @@ export async function POST(request: Request) {
       );
     }
   } catch (error) {
-    if (error instanceof GeminiAnalysisError) {
+    if (error instanceof AIProviderError) {
       return NextResponse.json(
         { error: error.message, code: error.code },
         { status: error.status }

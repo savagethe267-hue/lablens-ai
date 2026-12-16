@@ -42,7 +42,7 @@ import type {
   VaultUser,
 } from "@/types/report";
 
-const USER_KEY_STORAGE = "lablens_user_gemini_key";
+const USER_KEY_STORAGE = "lablens_custom_api_key";
 
 const GUEST_PROFILES: FamilyProfile[] = [
   { _id: "guest-self", name: "Self", relation: "Self" },
@@ -278,8 +278,8 @@ export function normalizeReportData(rawReport: unknown): LabReportData {
     r.desiDietPlan && typeof r.desiDietPlan === "object"
       ? r.desiDietPlan
       : r.mealPlan && typeof r.mealPlan === "object"
-      ? r.mealPlan
-      : {}
+        ? r.mealPlan
+        : {}
   ) as Record<string, unknown>;
 
   const normMeal = (rawMeal: unknown, fb: TrilingualText): TrilingualText => {
@@ -349,11 +349,11 @@ export function normalizeReportData(rawReport: unknown): LabReportData {
     const base = qEn.length > 0
       ? qEn
       : [
-          "Which out-of-range biomarkers need follow-up testing or treatment?",
-          "Could these lab findings explain my current symptoms?",
-          "Should I adjust my daily Pakistani diet alongside or before supplements?",
-          "When should I repeat this lab panel to track recovery?",
-        ];
+        "Which out-of-range biomarkers need follow-up testing or treatment?",
+        "Could these lab findings explain my current symptoms?",
+        "Should I adjust my daily Pakistani diet alongside or before supplements?",
+        "When should I repeat this lab panel to track recovery?",
+      ];
     structuredQuestions = base.map((en, idx) => ({
       priority: idx < 2 ? "High Priority" : "Routine",
       en,
@@ -503,7 +503,7 @@ export default function LabLensWorkspace() {
             setUserApiKey(savedOverride);
             setApiKeyInput(savedOverride);
           }
-        } catch {}
+        } catch { }
         const currentUser = (meData as { user?: VaultUser | null }).user ?? null;
         const rData = reportsData as {
           reports?: LabReportData[];
@@ -526,7 +526,7 @@ export default function LabLensWorkspace() {
           }
         }
       })
-      .catch(() => {})
+      .catch(() => { })
       .finally(() => {
         if (active) setLoadingHistory(false);
       });
@@ -650,9 +650,9 @@ export default function LabLensWorkspace() {
       const prepared = await prepareLabReportUpload(file);
       const kb = Math.max(1, Math.round(prepared.preparedBytes / 1024));
       setUploadInfo(
-        prepared.mimeType === "application/pdf"
-          ? `Uploading PDF (${kb} KB) to LabLens AI...`
-          : `Compressed photo to ${kb} KB JPEG. Extracting trilingual insights...`
+        prepared.pageCount > 1
+          ? `Rendered ${prepared.pageCount} PDF pages (${kb} KB). Analyzing with AI...`
+          : `Prepared ${kb} KB sharp JPEG. Extracting trilingual insights...`
       );
 
       const effectiveOverride = (overrideKeyArg ?? userApiKey).trim();
@@ -660,7 +660,7 @@ export default function LabLensWorkspace() {
         "Content-Type": "application/json",
       };
       if (effectiveOverride) {
-        headers["x-user-gemini-key"] = effectiveOverride;
+        headers["x-custom-api-key"] = effectiveOverride;
       }
 
       const response = await fetch("/api/analyze-report", {
@@ -668,6 +668,10 @@ export default function LabLensWorkspace() {
         headers,
         body: JSON.stringify({
           fileBase64: prepared.fileBase64,
+          images: prepared.images,
+          ...(prepared.extractedText
+            ? { reportText: prepared.extractedText }
+            : {}),
           mimeType: prepared.mimeType,
           ...(activeProfile ? { profileId: activeProfile._id } : {}),
           ...(activeProfile ? { patientName: activeProfile.name } : {}),
@@ -722,7 +726,7 @@ export default function LabLensWorkspace() {
     if (!cleaned) return;
     try {
       window.localStorage.setItem(USER_KEY_STORAGE, cleaned);
-    } catch {}
+    } catch { }
     setUserApiKey(cleaned);
     setError("");
     setShowApiKeyEditor(false);
@@ -734,7 +738,7 @@ export default function LabLensWorkspace() {
   function handleClearOverrideKey() {
     try {
       window.localStorage.removeItem(USER_KEY_STORAGE);
-    } catch {}
+    } catch { }
     setUserApiKey("");
     setApiKeyInput("");
     setShowApiKeyEditor(false);
@@ -794,10 +798,10 @@ export default function LabLensWorkspace() {
     filteredSavedReports.length > 0
       ? filteredSavedReports
       : historyFilterProfileId === "all" && activeReport
-      ? [activeReport]
-      : historyFilterProfileId === "all" && !user
-      ? SAMPLE_REPORTS.map((s) => s.report)
-      : [];
+        ? [activeReport]
+        : historyFilterProfileId === "all" && !user
+          ? SAMPLE_REPORTS.map((s) => s.report)
+          : [];
 
   return (
     <div className="flex min-h-screen flex-col bg-gradient-to-b from-slate-50 via-teal-50/25 to-slate-100 text-slate-900">
@@ -867,11 +871,10 @@ export default function LabLensWorkspace() {
                   key={code}
                   type="button"
                   onClick={() => setLang(code)}
-                  className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${
-                    lang === code
-                      ? "bg-white text-teal-800 shadow-2xs"
-                      : "text-slate-600 hover:text-slate-900"
-                  }`}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-bold transition ${lang === code
+                    ? "bg-white text-teal-800 shadow-2xs"
+                    : "text-slate-600 hover:text-slate-900"
+                    }`}
                 >
                   {label}
                 </button>
@@ -883,11 +886,10 @@ export default function LabLensWorkspace() {
               <button
                 type="button"
                 onClick={() => setActiveTab("analyze")}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                  activeTab === "analyze"
-                    ? "bg-white text-teal-800 shadow-2xs"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${activeTab === "analyze"
+                  ? "bg-white text-teal-800 shadow-2xs"
+                  : "text-slate-600 hover:text-slate-900"
+                  }`}
               >
                 <UploadCloud className="h-3.5 w-3.5" />
                 Analyze
@@ -895,11 +897,10 @@ export default function LabLensWorkspace() {
               <button
                 type="button"
                 onClick={() => setActiveTab("history")}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                  activeTab === "history"
-                    ? "bg-white text-teal-800 shadow-2xs"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${activeTab === "history"
+                  ? "bg-white text-teal-800 shadow-2xs"
+                  : "text-slate-600 hover:text-slate-900"
+                  }`}
               >
                 <History className="h-3.5 w-3.5" />
                 Trends
@@ -913,11 +914,10 @@ export default function LabLensWorkspace() {
               type="button"
               onClick={() => setShowApiKeyEditor((v) => !v)}
               title="Set custom Gemini API Key override"
-              className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
-                userApiKey
-                  ? "border-emerald-300 bg-emerald-50 text-emerald-800"
-                  : "border-slate-200 bg-slate-50 text-slate-600 hover:text-slate-900"
-              }`}
+              className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${userApiKey
+                ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                : "border-slate-200 bg-slate-50 text-slate-600 hover:text-slate-900"
+                }`}
             >
               <KeyRound className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">
@@ -976,18 +976,16 @@ export default function LabLensWorkspace() {
                       <button
                         type="button"
                         onClick={() => setActiveProfileId(prof._id)}
-                        className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
-                          selected
-                            ? "border-teal-700 bg-teal-700 text-white shadow-xs"
-                            : "border-slate-200 bg-slate-50 text-slate-700 hover:border-teal-400"
-                        }`}
+                        className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${selected
+                          ? "border-teal-700 bg-teal-700 text-white shadow-xs"
+                          : "border-slate-200 bg-slate-50 text-slate-700 hover:border-teal-400"
+                          }`}
                       >
                         <span>{prof.name}</span>
                         {prof.age && (
                           <span
-                            className={`text-[10px] ${
-                              selected ? "text-teal-100" : "text-slate-400"
-                            }`}
+                            className={`text-[10px] ${selected ? "text-teal-100" : "text-slate-400"
+                              }`}
                           >
                             ({prof.age})
                           </span>
@@ -1075,65 +1073,81 @@ export default function LabLensWorkspace() {
           </section>
         )}
 
-        {(error || showApiKeyEditor) && (
-          <div
-            role="alert"
-            className={`space-y-3 rounded-2xl border px-4 py-3.5 text-sm shadow-xs ${
-              error
-                ? "border-rose-300 bg-rose-50 text-rose-900"
-                : "border-teal-200 bg-white text-slate-800"
-            }`}
-          >
-            {error && (
-              <div className="flex items-start gap-2.5">
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" />
-                <span className="font-medium">{error}</span>
-              </div>
-            )}
+        {/* Compact Inline API Key Bar (Always accessible at top of workspace & on error) */}
+        <section
+          className={`rounded-2xl border px-4 py-3 text-sm shadow-xs ${
+            error
+              ? "border-rose-300 bg-rose-50 text-rose-900"
+              : "border-slate-200/90 bg-white/95 text-slate-800"
+          }`}
+        >
+          {error && (
+            <div role="alert" className="mb-2.5 flex items-start gap-2.5">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-700" />
+              <span className="font-medium">{error}</span>
+            </div>
+          )}
 
-            {(showApiKeyEditor ||
-              /api key|not valid|rejected|missing_api_key|permission_denied|401|403|502/i.test(
-                error
-              )) && (
-              <form
-                onSubmit={(e) => void handleSaveAndRetryKey(e)}
-                className="flex flex-col gap-2.5 rounded-xl border border-amber-200 bg-white p-3 sm:flex-row sm:items-center"
-              >
-                <div className="flex-1">
-                  <label className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                    <KeyRound className="h-3.5 w-3.5 text-teal-700" />
-                    Paste working <code className="rounded bg-slate-100 px-1">AIzaSy...</code> Gemini API key to analyze immediately
-                  </label>
-                  <input
-                    type="password"
-                    value={apiKeyInput}
-                    onChange={(e) => setApiKeyInput(e.target.value)}
-                    placeholder="AIzaSy... or AQ...."
-                    className="mt-1.5 w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs text-slate-900 focus:border-teal-600 focus:bg-white focus:outline-none"
-                  />
-                </div>
-                <div className="flex items-center gap-2 sm:self-end">
-                  <button
-                    type="submit"
-                    disabled={!apiKeyInput.trim() || analyzing}
-                    className="rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
-                  >
-                    {hasPendingRetryFile ? "Save & Retry" : "Save Key"}
-                  </button>
-                  {userApiKey && (
-                    <button
-                      type="button"
-                      onClick={handleClearOverrideKey}
-                      className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
-              </form>
-            )}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+              <KeyRound className="h-4 w-4 text-teal-700" />
+              <span>
+                {userApiKey
+                  ? `Custom AI Key active (${
+                      userApiKey.startsWith("gsk_") ? "Groq" : "Gemini"
+                    })`
+                  : "Using server Groq AI (optional: paste your own Groq gsk_... or Gemini AIzaSy... key)"}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowApiKeyEditor((v) => !v)}
+              className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-teal-800 hover:bg-teal-50"
+            >
+              {showApiKeyEditor ? "Hide Key Bar" : userApiKey ? "Change Key" : "Paste Key"}
+            </button>
           </div>
-        )}
+
+          {(showApiKeyEditor ||
+            Boolean(error && /api key|not valid|rejected|missing_api_key|permission_denied|401|403|502/i.test(error))) && (
+            <form
+              onSubmit={(e) => void handleSaveAndRetryKey(e)}
+              className="mt-2.5 flex flex-col gap-2.5 rounded-xl border border-teal-200/80 bg-slate-50/70 p-3 sm:flex-row sm:items-center"
+            >
+              <div className="flex-1">
+                <label className="block text-xs font-bold text-slate-800">
+                  Paste Groq Key (<code className="rounded bg-white px-1">gsk_...</code>) or Gemini Key (<code className="rounded bg-white px-1">AIzaSy...</code>)
+                </label>
+                <input
+                  type="password"
+                  value={apiKeyInput}
+                  onChange={(e) => setApiKeyInput(e.target.value)}
+                  placeholder="gsk_... or AIzaSy..."
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-teal-600 focus:outline-none"
+                />
+              </div>
+              <div className="flex items-center gap-2 sm:self-end">
+                <button
+                  type="submit"
+                  disabled={!apiKeyInput.trim() || analyzing}
+                  className="rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+                >
+                  {hasPendingRetryFile ? "Save & Retry" : "Save Key"}
+                </button>
+                {userApiKey && (
+                  <button
+                    type="button"
+                    onClick={handleClearOverrideKey}
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </form>
+          )}
+        </section>
 
         {activeTab === "analyze" ? (
           <div className="space-y-6">
@@ -1235,11 +1249,10 @@ export default function LabLensWorkspace() {
                     setIsDragging(false);
                     void handleFileSelection(e.dataTransfer.files?.[0]);
                   }}
-                  className={`flex flex-col justify-between rounded-2xl border-2 border-dashed p-5 text-slate-900 shadow-lg transition sm:p-6 ${
-                    isDragging
-                      ? "border-emerald-400 bg-emerald-50"
-                      : "border-teal-200/70 bg-white/95 hover:border-emerald-400"
-                  }`}
+                  className={`flex flex-col justify-between rounded-2xl border-2 border-dashed p-5 text-slate-900 shadow-lg transition sm:p-6 ${isDragging
+                    ? "border-emerald-400 bg-emerald-50"
+                    : "border-teal-200/70 bg-white/95 hover:border-emerald-400"
+                    }`}
                 >
                   <div>
                     <div className="inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-teal-50 text-teal-700 border border-teal-200">

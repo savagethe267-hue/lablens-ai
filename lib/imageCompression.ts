@@ -2,16 +2,20 @@
 
 export interface PreparedUploadFile {
   fileBase64: string;
+  images: string[];
+  extractedText?: string;
   mimeType: string;
   originalBytes: number;
   preparedBytes: number;
+  pageCount: number;
   label: string;
 }
 
 const MAX_IMAGE_DIMENSION = 1400;
 const INITIAL_JPEG_QUALITY = 0.8;
 const MAX_IMAGE_TARGET_BYTES = 395 * 1024;
-const MAX_PDF_BYTES = 3.5 * 1024 * 1024;
+const MAX_PDF_BYTES = 5 * 1024 * 1024;
+const MAX_PDF_PAGES = 2;
 
 function stripPrefix(dataUrl: string): string {
   const idx = dataUrl.indexOf(",");
@@ -45,6 +49,21 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
+function compressCanvasToJpegBase64(
+  canvas: HTMLCanvasElement,
+  targetLimitBytes = MAX_IMAGE_TARGET_BYTES
+): string {
+  let clean = stripPrefix(canvas.toDataURL("image/jpeg", INITIAL_JPEG_QUALITY));
+  let bytes = estimateDecodedBytes(clean);
+
+  for (const quality of [0.7, 0.6, 0.5]) {
+    if (bytes <= targetLimitBytes) break;
+    clean = stripPrefix(canvas.toDataURL("image/jpeg", quality));
+    bytes = estimateDecodedBytes(clean);
+  }
+  return clean;
+}
+
 function renderCompressedJpeg(
   img: HTMLImageElement,
   maxDim: number,
@@ -76,9 +95,71 @@ function renderCompressedJpeg(
   return stripPrefix(canvas.toDataURL("image/jpeg", quality));
 }
 
+async function renderPdfPagesToJpeg(file: File): Promise<{
+  images: string[];
+  extractedText: string;
+}> {
+  const pdfjsLib = await import("pdfjs-dist");
+  pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+
+  const buffer = await file.arrayBuffer();
+  const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
+  const pdf = await loadingTask.promise;
+
+  const pagesToRender = Math.min(MAX_PDF_PAGES, pdf.numPages || 1);
+  const renderedImages: string[] = [];
+  const textChunks: string[] = [];
+
+  for (let pageNum = 1; pageNum <= pagesToRender; pageNum += 1) {
+    const page = await pdf.getPage(pageNum);
+
+    try {
+      const textContent = await page.getTextContent();
+      const pageText = (textContent.items || [])
+        .map((item) => ("str" in item && typeof item.str === "string" ? item.str : ""))
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (pageText) textChunks.push(pageText);
+    } catch {
+      // Ignore text extraction failure on scanned PDFs; rendered JPEG covers OCR
+    }
+
+    const baseViewport = page.getViewport({ scale: 1 });
+    const maxEdge = Math.max(baseViewport.width, baseViewport.height, 1);
+    const scale = Math.min(2.2, MAX_IMAGE_DIMENSION / maxEdge);
+    const viewport = page.getViewport({ scale: Math.max(1, scale) });
+
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(viewport.width);
+    canvas.height = Math.round(viewport.height);
+
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      throw new Error("Browser canvas is unavailable for PDF rendering.");
+    }
+
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+    renderedImages.push(compressCanvasToJpegBase64(canvas));
+  }
+
+  if (renderedImages.length === 0) {
+    throw new Error("No readable pages were found in the uploaded PDF.");
+  }
+
+  return {
+    images: renderedImages,
+    extractedText: textChunks.join("\n\n").trim(),
+  };
+}
+
 /**
  * Prepares either an uploaded/captured image (compressed on <canvas> to <= 1400px,
- * JPEG quality 0.80, kept under 400 KB) or a PDF up to 3.5 MB as clean Base64.
+ * JPEG quality 0.80, kept under 400 KB) or a PDF (first 1-2 pages rendered via pdfjs-dist
+ * to compressed JPEGs) as clean Base64 for vision models (Groq Llama 4 Scout / Gemini).
  */
 export async function prepareLabReportUpload(
   file: File
@@ -92,16 +173,24 @@ export async function prepareLabReportUpload(
       throw new Error(
         `PDF is ${(file.size / (1024 * 1024)).toFixed(
           2
-        )} MB. Please upload a PDF under 3.5 MB or take a photo of the report page.`
+        )} MB. Please upload a PDF under 5 MB or take a photo of the report page.`
       );
     }
-    const dataUrl = await readFileAsDataUrl(file);
-    const cleanBase64 = stripPrefix(dataUrl);
+
+    const { images, extractedText } = await renderPdfPagesToJpeg(file);
+    const totalBytes = images.reduce(
+      (sum, img) => sum + estimateDecodedBytes(img),
+      0
+    );
+
     return {
-      fileBase64: cleanBase64,
-      mimeType: "application/pdf",
+      fileBase64: images[0],
+      images,
+      ...(extractedText ? { extractedText } : {}),
+      mimeType: "image/jpeg",
       originalBytes: file.size,
-      preparedBytes: estimateDecodedBytes(cleanBase64),
+      preparedBytes: totalBytes,
+      pageCount: images.length,
       label: file.name,
     };
   }
@@ -136,9 +225,11 @@ export async function prepareLabReportUpload(
 
   return {
     fileBase64: cleanBase64,
+    images: [cleanBase64],
     mimeType: "image/jpeg",
     originalBytes: file.size,
     preparedBytes: bytes,
+    pageCount: 1,
     label: file.name,
   };
 }
