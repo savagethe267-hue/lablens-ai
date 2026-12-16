@@ -39,6 +39,8 @@ import type {
 interface ReportResultViewProps {
   report: LabReportData;
   saveStatusNote?: string;
+  lang?: LabLanguage;
+  onLangChange?: (nextLang: LabLanguage) => void;
 }
 
 type SectionView = "all" | "biomarkers" | "questions" | "diet";
@@ -91,8 +93,15 @@ function pickSmartVoice(
 export default function ReportResultView({
   report,
   saveStatusNote,
+  lang: controlledLang,
+  onLangChange,
 }: ReportResultViewProps) {
-  const [lang, setLang] = useState<LabLanguage>("en");
+  const [internalLang, setInternalLang] = useState<LabLanguage>("en");
+  const lang = controlledLang ?? internalLang;
+  const setLang = (nextLang: LabLanguage) => {
+    setInternalLang(nextLang);
+    onLangChange?.(nextLang);
+  };
   const [section, setSection] = useState<SectionView>("all");
   const [abnormalOnly, setAbnormalOnly] = useState(false);
 
