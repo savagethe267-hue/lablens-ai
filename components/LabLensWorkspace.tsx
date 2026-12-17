@@ -624,10 +624,35 @@ export default function LabLensWorkspace() {
     try {
       const prepared = await prepareLabReportUpload(file);
       const kb = Math.max(1, Math.round(prepared.preparedBytes / 1024));
+
+      let ocrText = (prepared.extractedText || "").trim();
+      const isImageFile = file.type.toLowerCase().startsWith("image/");
+
+      if (isImageFile || (!ocrText && prepared.images.length > 0)) {
+        setUploadInfo(
+          `Prepared ${kb} KB image. Running browser OCR text extraction...`
+        );
+        try {
+          const Tesseract = await import("tesseract.js");
+          const ocrChunks: string[] = [];
+          for (const imgBase64 of prepared.images.slice(0, 2)) {
+            const imgSrc = `data:${prepared.mimeType || "image/jpeg"};base64,${imgBase64}`;
+            const result = await Tesseract.recognize(imgSrc, "eng");
+            const pageText = (result?.data?.text || "").trim();
+            if (pageText) ocrChunks.push(pageText);
+          }
+          if (ocrChunks.length > 0) {
+            ocrText = ocrChunks.join("\n\n").trim();
+          }
+        } catch {
+          // Non-fatal: vision models still receive the compressed image
+        }
+      }
+
       setUploadInfo(
         prepared.pageCount > 1
           ? `Rendered ${prepared.pageCount} PDF pages (${kb} KB). Analyzing with AI...`
-          : `Prepared ${kb} KB sharp JPEG. Extracting trilingual insights...`
+          : `Prepared ${kb} KB sharp JPEG${ocrText ? " + OCR text" : ""}. Extracting trilingual insights...`
       );
 
       const response = await fetch("/api/analyze-report", {
@@ -639,6 +664,7 @@ export default function LabLensWorkspace() {
           fileBase64: prepared.fileBase64,
           images: prepared.images,
           mimeType: prepared.mimeType,
+          ...(ocrText ? { ocrText, reportText: ocrText } : {}),
           ...(activeProfile ? { profileId: activeProfile._id } : {}),
           ...(activeProfile ? { patientName: activeProfile.name } : {}),
         }),

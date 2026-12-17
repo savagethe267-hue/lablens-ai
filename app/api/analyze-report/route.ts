@@ -28,6 +28,7 @@ const analyzeRequestSchema = z
     images: z.array(z.string()).optional(),
     mimeType: z.string().optional().default("image/jpeg"),
     reportText: z.string().optional(),
+    ocrText: z.string().optional(),
     profileId: z.string().optional(),
     patientName: z.string().optional(),
   })
@@ -35,7 +36,8 @@ const analyzeRequestSchema = z
     (data) =>
       Boolean(data.fileBase64 && data.fileBase64.length >= 50) ||
       Boolean(data.images && data.images.some((i) => i.length >= 50)) ||
-      Boolean(data.reportText && data.reportText.trim().length >= 15),
+      Boolean(data.reportText && data.reportText.trim().length >= 15) ||
+      Boolean(data.ocrText && data.ocrText.trim().length >= 15),
     { message: "Please upload a valid lab report photo/PDF or report text." }
   );
 
@@ -135,6 +137,12 @@ export async function POST(request: Request) {
       );
     }
 
+    const combinedReportText = (
+      parsed.data.reportText ||
+      parsed.data.ocrText ||
+      ""
+    ).trim();
+
     let extractedReport;
     if (envGemini) {
       try {
@@ -142,7 +150,7 @@ export async function POST(request: Request) {
           images: cleanImages,
           fileBase64: cleanImages[0],
           mimeType: effectiveMime,
-          reportText: parsed.data.reportText,
+          reportText: combinedReportText || undefined,
           apiKey: envGemini,
         });
       } catch (geminiError) {
@@ -151,7 +159,8 @@ export async function POST(request: Request) {
           extractedReport = await analyzeLabReportWithGroq({
             images: cleanImages,
             mimeType: effectiveMime,
-            reportText: parsed.data.reportText,
+            reportText: combinedReportText || undefined,
+            ocrText: parsed.data.ocrText,
             apiKey: envGroq,
           });
         } else {
@@ -162,7 +171,8 @@ export async function POST(request: Request) {
       extractedReport = await analyzeLabReportWithGroq({
         images: cleanImages,
         mimeType: effectiveMime,
-        reportText: parsed.data.reportText,
+        reportText: combinedReportText || undefined,
+        ocrText: parsed.data.ocrText,
         apiKey: envGroq,
       });
     }
