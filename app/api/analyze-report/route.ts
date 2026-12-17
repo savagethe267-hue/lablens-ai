@@ -116,62 +116,54 @@ export async function POST(request: Request) {
     const effectiveMime =
       normalizedMime === "image/jpg" ? "image/jpeg" : normalizedMime;
 
-    const envGroq = (process.env.GROQ_API_KEY || "")
-      .trim()
-      .replace(/^["']|["']$/g, "")
-      .trim();
     const envGemini = (process.env.GEMINI_API_KEY || "")
       .trim()
       .replace(/^["']|["']$/g, "")
       .trim();
+    const envGroq = (process.env.GROQ_API_KEY || "")
+      .trim()
+      .replace(/^["']|["']$/g, "")
+      .trim();
 
-    const apiKey = envGroq || envGemini;
-
-    if (!apiKey) {
+    if (!envGemini && !envGroq) {
       return NextResponse.json(
         {
           error:
-            "AI service is not configured on the server (missing GROQ_API_KEY or GEMINI_API_KEY).",
+            "AI service is not configured on the server (missing GEMINI_API_KEY or GROQ_API_KEY).",
         },
         { status: 500 }
       );
     }
 
     let extractedReport;
-    if (apiKey.startsWith("gsk_")) {
+    if (envGemini) {
       try {
-        extractedReport = await analyzeLabReportWithGroq({
+        extractedReport = await analyzeLabReportWithGemini({
           images: cleanImages,
+          fileBase64: cleanImages[0],
           mimeType: effectiveMime,
           reportText: parsed.data.reportText,
-          apiKey,
+          apiKey: envGemini,
         });
-      } catch (groqError) {
-        // If user uploaded a photo (no PDF text) and this Groq org lacks vision model access,
-        // automatically fall back to configured GEMINI_API_KEY vision if available.
-        if (
-          groqError instanceof AIProviderError &&
-          groqError.code === "GROQ_VISION_UNAVAILABLE" &&
-          envGemini
-        ) {
-          extractedReport = await analyzeLabReportWithGemini({
+      } catch (geminiError) {
+        // Automatically fall back to Groq whenever Gemini fails, is rejected, or hits a rate limit
+        if (envGroq) {
+          extractedReport = await analyzeLabReportWithGroq({
             images: cleanImages,
-            fileBase64: cleanImages[0],
             mimeType: effectiveMime,
             reportText: parsed.data.reportText,
-            apiKey: envGemini,
+            apiKey: envGroq,
           });
         } else {
-          throw groqError;
+          throw geminiError;
         }
       }
     } else {
-      extractedReport = await analyzeLabReportWithGemini({
+      extractedReport = await analyzeLabReportWithGroq({
         images: cleanImages,
-        fileBase64: cleanImages[0],
         mimeType: effectiveMime,
         reportText: parsed.data.reportText,
-        apiKey,
+        apiKey: envGroq,
       });
     }
 

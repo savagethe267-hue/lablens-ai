@@ -121,8 +121,8 @@ export async function analyzeLabReportWithGroq(params: {
   } | null = null;
   let lastModel = GROQ_VISION_MODEL;
 
-  // 1) Try Groq Vision if images exist
-  if (cleanImages.length > 0) {
+  // 1) Try Groq Vision if raster images exist (skip raw PDF base64; PDFs use extracted text below)
+  if (cleanImages.length > 0 && params.mimeType !== "application/pdf") {
     const visionPrompt = buildLabReportPrompt(
       `${cleanImages.length} lab report page image(s)`
     );

@@ -55,55 +55,24 @@ interface EndpointTarget {
   provider: "vertex" | "aistudio";
 }
 
-const AISTUDIO_FALLBACK_MODELS = [
-  PRIMARY_GEMINI_MODEL,
-  "gemini-3.1-flash-lite",
-];
+const AISTUDIO_FALLBACK_MODELS = [FALLBACK_GEMINI_MODEL, PRIMARY_GEMINI_MODEL];
 
 function buildEndpointTargets(apiKey: string): EndpointTarget[] {
   const cleanKey = apiKey.trim().replace(/^["']|["']$/g, "").trim();
   const targets: EndpointTarget[] = [];
 
-  if (cleanKey.startsWith("AQ.")) {
+  for (const model of AISTUDIO_FALLBACK_MODELS) {
     targets.push({
-      model: "gemini-2.5-flash",
-      endpoint: `https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
-        cleanKey
-      )}`,
-      headers: { "Content-Type": "application/json" },
-      provider: "vertex",
+      model,
+      endpoint: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        model
+      )}:generateContent`,
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": cleanKey,
+      },
+      provider: "aistudio",
     });
-
-    for (const model of AISTUDIO_FALLBACK_MODELS) {
-      targets.push({
-        model,
-        endpoint: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-          model
-        )}:generateContent`,
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": cleanKey,
-        },
-        provider: "aistudio",
-      });
-    }
-  } else {
-    for (const model of [
-      FALLBACK_GEMINI_MODEL,
-      ...AISTUDIO_FALLBACK_MODELS.filter((m) => m !== FALLBACK_GEMINI_MODEL),
-    ]) {
-      targets.push({
-        model,
-        endpoint: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-          model
-        )}:generateContent`,
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": cleanKey,
-        },
-        provider: "aistudio",
-      });
-    }
   }
 
   return targets;
