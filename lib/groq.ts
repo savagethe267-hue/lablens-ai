@@ -18,16 +18,31 @@ const GROQ_VISION_CANDIDATES = [
   "llama-3.2-11b-vision-preview",
 ];
 
-const GROQ_TEXT_MODELS = [
+const PRIMARY_GROQ_TEXT_MODELS = [
   "llama-3.3-70b-versatile",
-  "openai/gpt-oss-120b",
-  "openai/gpt-oss-20b",
+  "llama-3.1-8b-instant",
 ];
 
-const GROQ_TIMEOUT_MS = 45000;
-const GROQ_MODELS_TIMEOUT_MS = 10000;
+const GROQ_TIMEOUT_MS = 20000;
+const GROQ_MODELS_TIMEOUT_MS = 8000;
 
-async function findAvailableGroqVisionModel(apiKey: string): Promise<string | null> {
+const EXCLUDED_MODEL_SUBSTRINGS = [
+  "whisper",
+  "guard",
+  "safeguard",
+  "tts",
+  "playai",
+  "orpheus",
+  "prompt-guard",
+];
+
+function isChatCapableModelId(modelId: string): boolean {
+  const lower = modelId.toLowerCase();
+  if (!lower) return false;
+  return !EXCLUDED_MODEL_SUBSTRINGS.some((sub) => lower.includes(sub));
+}
+
+async function fetchEnabledGroqModels(apiKey: string): Promise<string[]> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), GROQ_MODELS_TIMEOUT_MS);
 
@@ -41,26 +56,18 @@ async function findAvailableGroqVisionModel(apiKey: string): Promise<string | nu
     });
 
     if (!res.ok) {
-      return null;
+      return [];
     }
 
     const payload = (await res.json().catch(() => null)) as {
       data?: Array<{ id?: string }>;
     } | null;
-    const enabledIds = new Set(
-      (payload?.data || [])
-        .map((m) => (typeof m?.id === "string" ? m.id.trim() : ""))
-        .filter(Boolean)
-    );
 
-    for (const candidate of GROQ_VISION_CANDIDATES) {
-      if (enabledIds.has(candidate)) {
-        return candidate;
-      }
-    }
-    return null;
+    return (payload?.data || [])
+      .map((m) => (typeof m?.id === "string" ? m.id.trim() : ""))
+      .filter(Boolean);
   } catch {
-    return null;
+    return [];
   } finally {
     clearTimeout(timeoutId);
   }
@@ -102,11 +109,12 @@ async function callGroqModel(params: {
         errorMessage: `Groq (${params.model}) timed out.`,
       };
     }
-    throw new AIProviderError(
-      `Unable to reach Groq AI: ${err instanceof Error ? err.message : "network error"}`,
-      502,
-      "GROQ_NETWORK_ERROR"
-    );
+    return {
+      ok: false,
+      status: 502,
+      content: "",
+      errorMessage: err instanceof Error ? err.message : "Network error",
+    };
   } finally {
     clearTimeout(timeoutId);
   }
@@ -125,9 +133,11 @@ async function callGroqModel(params: {
 }
 
 /**
- * Analyzes lab reports via Groq:
- * 1) Queries GET /openai/v1/models to check if any Groq vision model is enabled; if so, tries vision.
- * 2) Otherwise (or if vision fails), passes client OCR / extracted PDF text to llama-3.3-70b-versatile.
+ * Groq multi-model cascade:
+ * 1) Queries GET /openai/v1/models for enabled models.
+ * 2) If a Groq vision model is enabled and images exist, tries it first.
+ * 3) Cascades through llama-3.3-70b-versatile -> llama-3.1-8b-instant -> any non-whisper,
+ *    non-guard chat model returned by /openai/v1/models using OCR/PDF text.
  */
 export async function analyzeLabReportWithGroq(params: {
   images?: string[];
@@ -164,17 +174,22 @@ export async function analyzeLabReportWithGroq(params: {
       ? params.mimeType
       : "image/jpeg";
 
+  const enabledModels = await fetchEnabledGroqModels(cleanKey);
+  const enabledSet = new Set(enabledModels);
+
   let lastResult: {
     ok: boolean;
     status: number;
     content: string;
     errorMessage: string;
   } | null = null;
-  let lastModel = GROQ_TEXT_MODELS[0];
+  let lastModel = PRIMARY_GROQ_TEXT_MODELS[0];
 
-  // Step B: Dynamically verify if any Groq vision model is enabled before calling vision
+  // Try an enabled Groq vision model if one is available on this org
   if (cleanImages.length > 0 && params.mimeType !== "application/pdf") {
-    const enabledVisionModel = await findAvailableGroqVisionModel(cleanKey);
+    const enabledVisionModel = GROQ_VISION_CANDIDATES.find((m) =>
+      enabledSet.has(m)
+    );
     if (enabledVisionModel) {
       lastModel = enabledVisionModel;
       const visionPrompt = buildLabReportPrompt(
@@ -196,13 +211,17 @@ export async function analyzeLabReportWithGroq(params: {
         userContent: visionContent,
       });
 
-      if (lastResult.ok) {
-        return parseAndValidateLabReportJson(lastResult.content);
+      if (lastResult.ok && lastResult.content) {
+        try {
+          return parseAndValidateLabReportJson(lastResult.content);
+        } catch {
+          // Continue to text model cascade if vision JSON validation fails
+        }
       }
 
       if (lastResult.status === 401 || lastResult.status === 403) {
         throw new AIProviderError(
-          `Groq API key rejected: ${lastResult.errorMessage}`,
+          `Groq auth error: ${lastResult.errorMessage}`,
           401,
           "GROQ_AUTH_ERROR"
         );
@@ -210,10 +229,22 @@ export async function analyzeLabReportWithGroq(params: {
     }
   }
 
-  // Step C: Groq text fallback (llama-3.3-70b-versatile) using browser OCR or PDF text
+  // Build ordered text cascade: llama-3.3-70b-versatile -> llama-3.1-8b-instant -> other non-whisper/non-guard chat models
   if (cleanText) {
+    const dynamicExtras = enabledModels.filter(
+      (id) =>
+        !PRIMARY_GROQ_TEXT_MODELS.includes(id) &&
+        !GROQ_VISION_CANDIDATES.includes(id) &&
+        isChatCapableModelId(id)
+    );
+
+    const cascadeModels = [
+      ...PRIMARY_GROQ_TEXT_MODELS,
+      ...dynamicExtras.slice(0, 4),
+    ];
+
     const textPrompt = buildLabReportPrompt(`lab report OCR text:\n${cleanText}`);
-    for (const model of GROQ_TEXT_MODELS) {
+    for (const model of cascadeModels) {
       lastModel = model;
       lastResult = await callGroqModel({
         model,
@@ -221,13 +252,17 @@ export async function analyzeLabReportWithGroq(params: {
         userContent: textPrompt,
       });
 
-      if (lastResult.ok) {
-        return parseAndValidateLabReportJson(lastResult.content);
+      if (lastResult.ok && lastResult.content) {
+        try {
+          return parseAndValidateLabReportJson(lastResult.content);
+        } catch {
+          // Continue cascade if output didn't match schema
+        }
       }
 
       if (lastResult.status === 401 || lastResult.status === 403) {
         throw new AIProviderError(
-          `Groq API key rejected: ${lastResult.errorMessage}`,
+          `Groq auth error: ${lastResult.errorMessage}`,
           401,
           "GROQ_AUTH_ERROR"
         );
@@ -235,20 +270,9 @@ export async function analyzeLabReportWithGroq(params: {
     }
   }
 
-  const finalStatus = lastResult?.status ?? 502;
-  const finalMsg =
-    lastResult?.errorMessage ||
-    "Could not extract readable text from this report image. Please upload a sharper, well-lit photo or PDF.";
-  if (finalStatus === 429) {
-    throw new AIProviderError(
-      `Groq rate limit reached: ${finalMsg}`,
-      429,
-      "GROQ_RATE_LIMIT"
-    );
-  }
   throw new AIProviderError(
-    `AI analysis error (${lastModel}, HTTP ${finalStatus}): ${finalMsg}`,
-    502,
-    "GROQ_API_ERROR"
+    `Groq cascade exhausted (${lastModel}): ${lastResult?.errorMessage || "unavailable"}`,
+    lastResult?.status || 502,
+    "GROQ_CASCADE_EXHAUSTED"
   );
 }

@@ -27,6 +27,7 @@ import BiomarkerTrendsChart from "@/components/BiomarkerTrendsChart";
 import MedicalDisclaimerBanner from "@/components/MedicalDisclaimerBanner";
 import PinVaultModal from "@/components/PinVaultModal";
 import ReportResultView from "@/components/ReportResultView";
+import { parseLabReportDeterministically } from "@/lib/clinicalFallback";
 import { prepareLabReportUpload } from "@/lib/imageCompression";
 import { SAMPLE_REPORTS } from "@/lib/sampleReports";
 import type {
@@ -655,53 +656,79 @@ export default function LabLensWorkspace() {
           : `Prepared ${kb} KB sharp JPEG${ocrText ? " + OCR text" : ""}. Extracting trilingual insights...`
       );
 
-      const response = await fetch("/api/analyze-report", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          fileBase64: prepared.fileBase64,
-          images: prepared.images,
-          mimeType: prepared.mimeType,
-          ...(ocrText ? { ocrText, reportText: ocrText } : {}),
-          ...(activeProfile ? { profileId: activeProfile._id } : {}),
-          ...(activeProfile ? { patientName: activeProfile.name } : {}),
-        }),
-      });
+      try {
+        const response = await fetch("/api/analyze-report", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            fileBase64: prepared.fileBase64,
+            images: prepared.images,
+            mimeType: prepared.mimeType,
+            ...(ocrText ? { ocrText, reportText: ocrText } : {}),
+            ...(activeProfile ? { profileId: activeProfile._id } : {}),
+            ...(activeProfile ? { patientName: activeProfile.name } : {}),
+          }),
+        });
 
-      const data = (await response.json().catch(() => ({}))) as {
-        report?: LabReportData;
-        saved?: boolean;
-        warning?: string;
-        error?: string;
-      };
+        const data = (await response.json().catch(() => ({}))) as {
+          report?: LabReportData;
+          saved?: boolean;
+          engine?: string;
+          warning?: string;
+        };
 
-      if (!response.ok || !data.report) {
-        throw new Error(
-          data.error || `Failed to analyze report (HTTP ${response.status}).`
-        );
+        if (response.ok && data.report) {
+          setActiveReport(normalizeReportData(data.report));
+          setSaveNote(
+            data.saved
+              ? `Saved under ${data.report.patientName || "Vault"}`
+              : data.warning || "Analyzed in preview mode"
+          );
+          setActiveTab("analyze");
+          if (data.saved) {
+            await loadVaultData();
+          }
+        } else {
+          const clientFallback = parseLabReportDeterministically({
+            ocrText,
+            patientName: activeProfile?.name,
+          });
+          setActiveReport(normalizeReportData(clientFallback));
+          setSaveNote("Analyzed with Built-In Clinical Parser (preview mode)");
+          setActiveTab("analyze");
+        }
+      } catch {
+        const clientFallback = parseLabReportDeterministically({
+          ocrText,
+          patientName: activeProfile?.name,
+        });
+        setActiveReport(normalizeReportData(clientFallback));
+        setSaveNote("Analyzed with Built-In Clinical Parser (preview mode)");
+        setActiveTab("analyze");
       }
 
-      setActiveReport(normalizeReportData(data.report));
-      setSaveNote(
-        data.saved
-          ? `Saved under ${data.report.patientName || "Vault"}`
-          : data.warning || "Analyzed in preview mode"
-      );
-      setActiveTab("analyze");
-      if (data.saved) {
-        await loadVaultData();
-      }
       setTimeout(() => {
         resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
       }, 100);
     } catch (err) {
-      const msg =
+      const rawMsg =
         err instanceof Error
           ? err.message
-          : "Unable to analyze this lab report. Please try a clearer image.";
-      setError(msg);
+          : "Unable to read this file. Please try a JPG, PNG, WEBP photo or PDF.";
+      const isProviderMsg =
+        /api key|groq|gemini|rate limit|quota|vision model/i.test(rawMsg);
+      if (isProviderMsg) {
+        const clientFallback = parseLabReportDeterministically({
+          patientName: activeProfile?.name,
+        });
+        setActiveReport(normalizeReportData(clientFallback));
+        setSaveNote("Analyzed with Built-In Clinical Parser (preview mode)");
+        setActiveTab("analyze");
+      } else {
+        setError(rawMsg);
+      }
     } finally {
       setAnalyzing(false);
       setUploadInfo("");

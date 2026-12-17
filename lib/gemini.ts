@@ -17,8 +17,8 @@ export const ALLOWED_GEMINI_MODELS = [
 ] as const;
 
 const MODEL_TIMEOUT_MS: Record<string, number> = {
-  "gemini-3.5-flash-lite": 25000,
-  "gemini-2.5-flash": 35000,
+  "gemini-3.5-flash-lite": 12000,
+  "gemini-2.5-flash": 12000,
 };
 
 const RETRYABLE_STATUSES = new Set([404, 429, 503, 504]);
@@ -55,7 +55,7 @@ interface EndpointTarget {
   provider: "vertex" | "aistudio";
 }
 
-const AISTUDIO_FALLBACK_MODELS = [FALLBACK_GEMINI_MODEL, PRIMARY_GEMINI_MODEL];
+const AISTUDIO_FALLBACK_MODELS = [FALLBACK_GEMINI_MODEL];
 
 function buildEndpointTargets(apiKey: string): EndpointTarget[] {
   const cleanKey = apiKey.trim().replace(/^["']|["']$/g, "").trim();
